@@ -25,7 +25,8 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-enum class Screen { HOME, SCENES, EXPORT }
+/** START: "devam et / yeni klip" seçimi (kayıtlı proje varsa). Sonrası dört adım: Şarkı, Tarz, Sahneler, Video. */
+enum class Screen { START, HOME, STYLE, SCENES, EXPORT }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
@@ -75,6 +76,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var mood: SongMood? = null
     private var job: Job? = null
     private val songFile get() = File(work, "song.mp3")
+    /** Yeni seçilen şarkı burada bekler; "Klibi hazırla"ya basılınca song.mp3 olur, o ana kadar son proje bozulmaz. */
+    private val nextSong get() = File(work, "next.mp3")
+    /** Ekrandaki girişler kayıtlı projeye değil, hazırlanan yeni klibe ait. */
+    private var fresh by mutableStateOf(false)
+    /** Kayıtlı projenin adı (başlangıç ekranı için). */
+    var projectTitle by mutableStateOf("")
     private val style get() = STYLES[styleIdx].desc
     private val gemini get() = Providers.byId("gemini")
     /** Zamanlama (sesi dinleme) yalnız Gemini ile yapılabilir. */
@@ -84,12 +91,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch { snapshotFlow { busy }.collect { if (it) WorkService.start(ctx, stage.ifBlank { "Klip hazırlanıyor…" }) else WorkService.stop(ctx) } }
         viewModelScope.launch { snapshotFlow { stage to (progress * 100).toInt() }.collect { (t, p) -> if (busy && t.isNotBlank()) WorkService.update(ctx, t, p) } }
+        nextSong.delete()
         restore()
+        if (canResume) screen = Screen.START
         opened = inputs()
     }
 
     /** Açılıştan beri ana ekranda bir şey yazılmadı/seçilmedi mi (kurulum ekranı yarım işin üstüne açılmasın). */
-    fun untouched() = screen == Screen.HOME && inputs() == opened
+    fun untouched() = (screen == Screen.START || screen == Screen.HOME) && inputs() == opened
     private fun inputs(): List<Any> = listOf(songName, songTitle, lyricsText, extraPrompt)
 
     // ---------- proje kaydı (uygulama kapansa da kaldığı yerden devam) ----------
@@ -97,6 +106,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun restore() {
         if (!projectFile.exists() || !songFile.exists()) return
         val snap = runCatching { ProjectJson.read(projectFile.readText()) }.getOrNull() ?: return
+        fresh = false; projectTitle = snap.songTitle
         songName = snap.songName; songTitle = snap.songTitle; songDurationMs = snap.durationMs; lyricsText = snap.lyricsText
         extraPrompt = snap.extraPrompt; styleIdx = snap.styleIdx.coerceIn(0, STYLES.lastIndex); aspect = snap.aspect; karaoke = snap.karaoke
         bible = snap.bible; engineInfo = snap.engineInfo; lines = snap.lines; mood = snap.mood
@@ -105,7 +115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             busy = true; stage = "Son proje açılıyor…"
             try { analysis = withContext(Dispatchers.Default) { AudioTools.analyze(songFile.path) }; songDurationMs = analysis!!.durationMs }
-            catch (e: Exception) { canResume = false } finally { busy = false; stage = "" }
+            catch (e: Exception) { canResume = false; songName = ""; songDurationMs = 0; screen = Screen.HOME } finally { busy = false; stage = "" }
         }
     }
 
@@ -119,7 +129,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resume() { if (scenes.isNotEmpty()) screen = Screen.SCENES }
+    /** Kayıtlı projenin sahnelerine döner; arada yeni şarkı seçildiyse girişleri projeden geri yükler. */
+    fun resume() {
+        if (scenes.isEmpty() || busy) return
+        if (fresh) { nextSong.delete(); restore(); if (fresh) { canResume = false; return } }
+        if (canResume) screen = Screen.SCENES
+    }
+
+    /** Boş girişlerle yeni klip; kayıtlı proje "Klibi hazırla"ya basılana kadar durur. */
+    fun newClip() {
+        if (busy) return
+        if (!fresh) {
+            fresh = true; analysis = null; songName = ""; songTitle = ""; songDurationMs = 0; lyricsText = ""; extraPrompt = ""
+        }
+        screen = Screen.HOME
+    }
+    /** Sahneler adımına girilebilir mi (girişler o sahnelerin projesine ait mi)? */
+    val hasScenes get() = canResume && !fresh
 
     /** Yeni projede eski görselleri, video karelerini ve kaydı siler (telefon dolmasın). */
     private fun cleanWork() {
@@ -141,18 +167,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Servislerin tek satırlık durumu; ikinci değer kullanıcının bir şey yapması gerektiğini söyler. */
+    fun aiStatus(): Pair<String, Boolean> {
+        val cf = Providers.byId("cloudflare")
+        return when {
+            prefs.active(Kind.IMAGE).isEmpty() -> "Görsel servisi yok ya da hakkı doldu, ayarlamak için dokun" to true
+            Providers.all.none { it.kind == Kind.TEXT && prefs.usable(it) } -> "Ücretsiz Gemini anahtarını ekle, sahneler sözlerin anlamına göre yazılsın" to true
+            prefs.active(Kind.TEXT).isEmpty() -> "Metin servislerinin hakkı şimdilik dolu, sahneler basit yazılır" to true
+            prefs.usable(cf) && !prefs.exhausted(cf) -> "Yapay zekâ hazır · bugün ~${(170 - prefs.usedToday(cf)).coerceAtLeast(0)} görsel hakkı" to false
+            else -> "Yapay zekâ hazır" to false
+        }
+    }
+
     /** Başlamadan önce: yaklaşık sahne sayısı, süre ve kalan hak. */
     fun estimate(): String? {
         if (songDurationMs <= 0) return null
         val n = (songDurationMs / 6500).toInt().coerceAtLeast(1)
-        val img = prefs.active(Kind.IMAGE).firstOrNull() ?: return "~$n sahne · etkin görsel servisi yok, Ayarlar'dan aç"
+        val img = prefs.active(Kind.IMAGE).firstOrNull() ?: return "Etkin görsel servisi yok; Ayarlar'dan birini aç"
         val perImg = if (img.id == "pollinations" && prefs.key(img).isBlank()) 17 else 8
         val vid = prefs.active(Kind.VIDEO).firstOrNull()
         val sec = n * perImg + (if (vid != null) n * 90 else 0) + songDurationMs / 1000 + 40
-        val parts = mutableListOf("~$n sahne", "tahmini ~${(sec + 59) / 60} dk", "görsel: ${img.name}")
+        val parts = mutableListOf("Yaklaşık $n sahne", "${(sec + 59) / 60} dk")
         if (img.id == "cloudflare") {
             val left = (170 - prefs.usedToday(img)).coerceAtLeast(0)
-            parts += if (left >= n) "Cloudflare'de bugün ~$left görsel hakkı var" else "Cloudflare'de ~$left hak kaldı, kalanlar sıradaki servisle"
+            if (left < n) parts += "bugünkü görsel hakkı ~$left, kalanı sıradaki servisle"
         }
         if (vid != null) parts += "AI video: ${vid.name} (~${"%.2f".format(n * 0.15)} $)"
         return parts.joinToString(" · ")
@@ -182,17 +220,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- girişler ----------
     fun pickSong(uri: Uri) = viewModelScope.launch {
-        error = null
+        if (busy) return@launch
+        error = null; busy = true; stage = "Şarkı analiz ediliyor…"
+        fresh = true; analysis = null; songDurationMs = 0
         try {
             withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(uri)!!.use { i -> songFile.outputStream().use { i.copyTo(it) } }
+                ctx.contentResolver.openInputStream(uri)!!.use { i -> nextSong.outputStream().use { i.copyTo(it) } }
             }
             songName = queryName(uri) ?: "şarkı.mp3"
-            if (songTitle.isBlank()) songTitle = songName.substringBeforeLast('.').replace('_', ' ')
-            busy = true; stage = "Şarkı analiz ediliyor…"
-            analysis = withContext(Dispatchers.Default) { AudioTools.analyze(songFile.path) }
+            songTitle = songName.substringBeforeLast('.').replace('_', ' ')
+            analysis = withContext(Dispatchers.Default) { AudioTools.analyze(nextSong.path) }
             songDurationMs = analysis!!.durationMs
-        } catch (e: Exception) { error = "Ses dosyası okunamadı: ${e.message}" } finally { busy = false; stage = "" }
+        } catch (e: Exception) { songName = ""; songTitle = ""; error = "Ses dosyası okunamadı: ${e.message}" } finally { busy = false; stage = "" }
     }
 
     fun loadLyricsFile(uri: Uri) = viewModelScope.launch {
@@ -260,8 +299,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val an = analysis ?: run { error = "Önce MP3 seç"; return }
         job?.cancel()
         job = viewModelScope.launch {
-            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""; notice = null; bible = ""
-            withContext(Dispatchers.IO) { cleanWork() }
+            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""; notice = null; bible = ""; outputUri = null
+            withContext(Dispatchers.IO) {
+                if (nextSong.exists()) { songFile.delete(); nextSong.renameTo(songFile) }
+                cleanWork()
+            }
+            fresh = false; projectTitle = songTitle
             canResume = false
             try {
                 val cl = cloud()
@@ -324,7 +367,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             done++; progress = done / ids.size.toFloat()
         }
-        down?.let { error = "$it\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Başarısız sahneleri yeniden dene\"ye bas."; return@coroutineScope }
+        down?.let { error = "$it\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Eksik sahneleri tamamla\"ya bas."; return@coroutineScope }
         val again = RetryPolicy.targets(scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }, retriesLeft)
         if (again.isNotEmpty()) { stage = "Başarısız sahneler bir kez daha deneniyor…"; generateImages(again, retriesLeft - 1, withVideo = false) }
         if (withVideo) { if (audit) auditImages(); makeVideos(ids) }

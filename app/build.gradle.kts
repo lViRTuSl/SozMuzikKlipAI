@@ -11,8 +11,9 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "0.9.1"
+        versionCode = 35
+        versionName = "0.10.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // CI, kendini güncellemeyi denemek için eski numaralı bir kopya derler: -Pdeneme
         if (project.hasProperty("deneme")) { versionCode = 1; versionName = "0.0.1" }
     }
@@ -50,6 +51,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
 }

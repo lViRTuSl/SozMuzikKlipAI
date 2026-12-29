@@ -1,0 +1,105 @@
+package com.virtus.sozklip
+
+import android.content.Intent
+import android.graphics.*
+import android.net.Uri
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.*
+import com.virtus.sozklip.data.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.sin
+
+/** Dört adımı gerçek ekranda düğmelere basarak geçer ve her ekranın görüntüsünü alır. */
+@RunWith(AndroidJUnit4::class)
+class AkisTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val dev = UiDevice.getInstance(inst)
+    private val app = inst.targetContext
+    private val out = File(app.getExternalFilesDir(null), "ekran").apply { mkdirs() }
+
+    private fun shot(name: String) {
+        Thread.sleep(900)
+        inst.uiAutomation.takeScreenshot()?.let { b -> File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+    }
+    private fun find(text: String, ms: Long = 8000): UiObject2 = dev.wait(Until.findObject(By.textContains(text)), ms) ?: throw AssertionError("ekranda yok: $text")
+    private fun tap(text: String) { find(text).click(); Thread.sleep(500) }
+    private fun waitUntil(ms: Long, ok: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { if (ok()) return true; Thread.sleep(300) }; return ok() }
+    private fun ui(block: () -> Unit) = inst.runOnMainSync(block)
+
+    private fun song(sec: Int): File {
+        val rate = 22050; val n = rate * sec
+        val b = ByteBuffer.allocate(44 + n * 2).order(ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + n * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        b.put("data".toByteArray()).putInt(n * 2)
+        for (i in 0 until n) { val beat = (i % (rate / 2)) / (rate / 2f); b.putShort((sin(2 * PI * 220 * i / rate) * 12000 * (1 - beat)).toInt().toShort()) }
+        return File(app.filesDir, "Deniz Feneri.wav").apply { writeBytes(b.array()) }
+    }
+    private fun picture(i: Int): String {
+        val b = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888); val c = Canvas(b); val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val hue = (i * 37 % 360).toFloat()
+        p.shader = LinearGradient(0f, 0f, 0f, 720f, Color.HSVToColor(floatArrayOf(hue, .7f, .35f)), Color.HSVToColor(floatArrayOf((hue + 50) % 360, .6f, .95f)), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, 1280f, 720f, p); p.shader = null
+        p.color = Color.argb(230, 255, 240, 210); c.drawCircle(300f + i * 70 % 700, 260f, 80f, p)
+        p.color = Color.argb(255, 20, 14, 34); c.drawPath(Path().apply { moveTo(0f, 720f); lineTo(0f, 560f); lineTo(380f, 400f); lineTo(760f, 580f); lineTo(1040f, 440f); lineTo(1280f, 600f); lineTo(1280f, 720f); close() }, p)
+        return File(app.filesDir, "ornek_$i.jpg").apply { outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) } }.path
+    }
+
+    @Test fun akis() {
+        lateinit var act: MainActivity
+        fun open() { act = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity }
+        open()
+        var vm = ViewModelProvider(act)[AppViewModel::class.java]
+        find("Şarkını seç"); shot("1-sarki-bos")
+
+        ui { vm.pickSong(Uri.fromFile(song(48))) }
+        assertTrue("şarkı okunamadı: ${vm.error}", waitUntil(30_000) { vm.songDurationMs > 0 && !vm.busy })
+        ui {
+            vm.songTitle = "Deniz Feneri"
+            vm.lyricsText = "[Nakarat]\nGece iner kıyıya usulca\nBir fener yanar uzakta\nDalga sesi taşır adını\nBen beklerim ışığında\nRüzgâr döner sabaha karşı\nYol açılır maviye doğru"
+        }
+        find("6 satır"); shot("2-sarki-dolu")
+        tap("Devam"); find("Nerede paylaşacaksın"); shot("3-tarz")
+        tap("Neon"); assertEquals(3, vm.styleIdx)
+        tap("Reels"); assertEquals(Aspect.PORTRAIT, vm.aspect)
+        tap("YouTube"); tap("Sinematik"); assertEquals(0, vm.styleIdx)
+
+        tap("Klibi hazırla"); assertTrue(waitUntil(10_000) { vm.screen == Screen.SCENES })
+        waitUntil(60_000) { vm.scenes.any { it.imagePath != null } }; shot("4-sahneler-hazirlaniyor")
+        waitUntil(200_000) { !vm.busy }
+        println("AKIS gercek gorsel: ${vm.scenes.count { it.imagePath != null }}/${vm.scenes.size} hata=${vm.error}")
+        // görsel servisi yavaşsa kalanlar örnek resimle tamamlanır; burada denenen arayüz
+        ui { vm.cancel(); vm.error = null }
+        Thread.sleep(500)
+        ui { vm.scenes = vm.scenes.map { if (it.imagePath != null && it.status == SceneStatus.DONE) it else it.copy(imagePath = picture(it.id), status = SceneStatus.DONE, error = null) } }
+        find("sahne hazır"); shot("5-sahneler")
+        tap("Gece iner"); find("Yeniden çiz"); shot("6-sahne-duzenle")
+        tap("Tarifi değiştir"); find("Bu tarifle çiz"); dev.pressBack(); Thread.sleep(600)
+        if (dev.hasObject(By.textContains("Bu tarifle"))) { dev.pressBack(); Thread.sleep(600) }
+
+        tap("Videoyu oluştur"); assertTrue(waitUntil(5_000) { vm.screen == Screen.EXPORT }); Thread.sleep(2500); shot("7-video-hazirlaniyor")
+        waitUntil(420_000) { !vm.busy }
+        println("AKIS video: ${vm.outputUri} hata=${vm.error}")
+        assertNotNull("video çıkmadı: ${vm.error}", vm.outputUri)
+        find("Paylaş"); shot("8-video")
+
+        // adım çubuğu, yeni klip ve son projeye dönüş
+        val n = vm.scenes.size
+        tap("Yeni klip yap"); find("Şarkını seç"); assertEquals("", vm.lyricsText)
+        dev.pressBack(); find("Son projeye dön"); shot("9-baslangic")
+        ui { vm.pickSong(Uri.fromFile(song(20))) }; assertTrue(waitUntil(20_000) { vm.songDurationMs in 1..25_000 && !vm.busy })
+        tap("Son projeye dön"); assertTrue(waitUntil(20_000) { vm.screen == Screen.SCENES && !vm.busy })
+        assertEquals(n, vm.scenes.size); assertEquals("Deniz Feneri", vm.songTitle); assertTrue(vm.songDurationMs > 40_000)
+
+        dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); shot("10-ayarlar")
+        tap("Google Gemini"); find("Yapıştır"); shot("11-ayarlar-anahtar")
+        dev.pressBack(); find("sahne hazır")
+    }
+}

@@ -5,19 +5,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -25,16 +22,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +45,15 @@ import com.virtus.sozklip.AppViewModel
 import com.virtus.sozklip.Screen
 import com.virtus.sozklip.data.*
 
+/** Bir önceki adım; başlangıç ekranında null (uygulamadan çıkılır). */
+private fun before(vm: AppViewModel): Screen? = when (vm.screen) {
+    Screen.EXPORT -> Screen.SCENES
+    Screen.SCENES -> Screen.STYLE
+    Screen.STYLE -> Screen.HOME
+    Screen.HOME -> if (vm.canResume) Screen.START else null
+    Screen.START -> null
+}
+
 @Composable
 fun App(vm: AppViewModel) {
     var settings by remember { mutableStateOf(false) }
@@ -54,372 +61,435 @@ fun App(vm: AppViewModel) {
     // uzun iş sürerken ekran kapanmasın
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(vm.busy) { view.keepScreenOn = vm.busy; onDispose { view.keepScreenOn = false } }
-    vm.goBack = { target -> if (vm.running) leave = target else vm.screen = target }
-    Box(Modifier.fillMaxSize().background(BgGradient).systemBarsPadding()) {
+    vm.goBack = { target -> if (vm.running && vm.busy) leave = target else vm.screen = target }
+    val back = before(vm)
+    Box(Modifier.fillMaxSize().background(BgGradient).systemBarsPadding().imePadding()) {
         // koyu arka planda yazılar siyah kalmasın
-        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
-            when (vm.screen) {
-                Screen.HOME -> HomeScreen(vm) { settings = true }
-                Screen.SCENES -> ScenesScreen(vm)
-                Screen.EXPORT -> ExportScreen(vm)
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            if (settings) SettingsScreen(vm) { settings = false; vm.quotaTick++ }
+            else Column(Modifier.fillMaxSize()) {
+                BackHandler(back != null) { back?.let { vm.goBack(it) } }
+                Row(Modifier.padding(start = if (back != null) 6.dp else 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (back != null) IconButton({ vm.goBack(back) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Geri") }
+                    Text("SözMüZiK KliP AI", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Black, color = Accent, maxLines = 1)
+                    IconButton({ settings = true }) { Icon(Icons.Outlined.Settings, "Ayarlar") }
+                }
+                if (vm.screen != Screen.START) StepBar(vm)
+                AnimatedContent(vm.screen, Modifier.weight(1f), label = "adım", transitionSpec = {
+                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (slideInHorizontally { it / 4 * dir } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 * dir } + fadeOut())
+                }) { step ->
+                    when (step) {
+                        Screen.START -> StartScreen(vm) { settings = true }
+                        Screen.HOME -> SongStep(vm) { settings = true }
+                        Screen.STYLE -> StyleStep(vm) { settings = true }
+                        Screen.SCENES -> ScenesStep(vm)
+                        Screen.EXPORT -> VideoStep(vm)
+                    }
+                }
             }
         }
     }
-    BackHandler(vm.screen != Screen.HOME) { vm.goBack(if (vm.screen == Screen.EXPORT) Screen.SCENES else Screen.HOME) }
     leave?.let { target ->
         AlertDialog(onDismissRequest = { leave = null },
             title = { Text("İş sürüyor") },
             text = { Text("Durdurursan şu an üretilen sahne ya da video yarıda kalır. Hazır olan sahneler korunur.") },
-            confirmButton = { TextButton({ vm.cancel(); vm.screen = target; leave = null }) { Text("Durdur ve çık") } },
+            confirmButton = { TextButton({ vm.cancel(); vm.screen = target; leave = null }) { Text("Durdur") } },
             dismissButton = { TextButton({ leave = null }) { Text("Devam et") } })
     }
-    if (settings) SettingsDialog(vm) { settings = false }
     vm.error?.let { msg ->
         AlertDialog(onDismissRequest = { vm.error = null }, confirmButton = { TextButton({ vm.error = null }) { Text("Tamam") } },
+            dismissButton = { if ("Ayarlar" in msg && !settings) TextButton({ vm.error = null; settings = true }) { Text("Ayarları aç") } },
             title = { Text("Bir sorun var") }, text = { Text(msg) })
     }
 }
 
+/** Üstteki dört adım: nerede olduğunu gösterir, açılabilen adıma dokununca oraya gider. */
 @Composable
-private fun Section(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable ColumnScope.() -> Unit) {
-    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Card), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, tint = Accent); Spacer(Modifier.width(8.dp))
-                Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+private fun StepBar(vm: AppViewModel) {
+    val now = vm.screen.ordinal
+    val hasSong = vm.songDurationMs > 0
+    val steps = listOf(
+        Triple(Screen.HOME, "Şarkı", true), Triple(Screen.STYLE, "Tarz", hasSong),
+        Triple(Screen.SCENES, "Sahneler", vm.hasScenes), Triple(Screen.EXPORT, "Video", vm.hasScenes && vm.outputUri != null))
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        steps.forEach { (s, label, open) ->
+            val current = s.ordinal == now
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(enabled = open && !current) { vm.goBack(s) }.padding(vertical = 6.dp, horizontal = 2.dp)) {
+                Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(if (s.ordinal <= now) BrandGradient else SolidColor(CardHi)))
+                Text(label, Modifier.padding(top = 5.dp), fontSize = 12.sp, maxLines = 1,
+                    fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                    color = if (current) Color.White else if (open) Muted else Muted.copy(alpha = 0.45f))
             }
-            content()
         }
     }
 }
 
 @Composable
-private fun GradientButton(text: String, enabled: Boolean = true, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Card), modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+private fun GradientButton(text: String, enabled: Boolean = true, icon: ImageVector? = null, onClick: () -> Unit) {
     Box(
         Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(29.dp))
-            .background(if (enabled) BrandGradient else androidx.compose.ui.graphics.SolidColor(Color(0xFF3A3144)))
+            .background(if (enabled) BrandGradient else SolidColor(Color(0xFF3A3144)))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             icon?.let { Icon(it, null, tint = Color.White); Spacer(Modifier.width(8.dp)) }
-            Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Kaydırılan içerik + altta hep görünen tek ana düğme. */
 @Composable
-fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
+private fun StepPage(content: @Composable ColumnScope.() -> Unit, bottom: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = bottom)
+    }
+}
+
+/** Servislerin tek satırlık durumu; dokununca Ayarlar açılır. */
+@Composable
+private fun AiLine(vm: AppViewModel, openSettings: () -> Unit) {
+    val (text, warn) = remember(vm.quotaTick, vm.busy) { vm.aiStatus() }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (warn) Accent2.copy(alpha = 0.16f) else Color.Transparent)
+        .clickable(onClick = openSettings).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (warn) Icons.Filled.Key else Icons.Filled.CheckCircle, null, Modifier.size(18.dp), tint = if (warn) Accent2 else Good)
+        Spacer(Modifier.width(8.dp))
+        Text(text, Modifier.weight(1f), fontSize = 13.sp, color = if (warn) Color.White else Muted)
+        Icon(Icons.Filled.ChevronRight, null, Modifier.size(18.dp), tint = Muted)
+    }
+}
+
+// ---------- başlangıç ----------
+
+@Composable
+private fun StartScreen(vm: AppViewModel, openSettings: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        UpdateCard(vm)
+        Text("Bugün ne yapıyoruz?", fontSize = 26.sp, fontWeight = FontWeight.Black)
+        Box(Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(28.dp)).background(CardHi).clickable(enabled = !vm.busy) { vm.resume() }) {
+            vm.scenes.firstOrNull { it.imagePath != null }?.let {
+                AsyncImage(it.imagePath, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000)))))
+            Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
+                Text("Son projeye dön", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
+                Text(if (vm.busy) vm.stage else "${vm.projectTitle.ifBlank { "Klip" }} · ${vm.scenes.size} sahne", color = Color(0xFFE6DDF0), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(BrandGradient).clickable(enabled = !vm.busy) { vm.newClip() }.padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Add, null, Modifier.size(30.dp), tint = Color.White); Spacer(Modifier.width(14.dp))
+            Column {
+                Text("Yeni klip", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
+                Text("Şarkını seç, sözleri yapıştır", color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+            }
+        }
+        AiLine(vm, openSettings)
+    }
+}
+
+// ---------- 1. şarkı ----------
+
+@Composable
+private fun SongStep(vm: AppViewModel, openSettings: () -> Unit) {
     val pickSong = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(vm::pickSong) }
     val pickLyrics = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::loadLyricsFile) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("SözMüZiK KliP AI", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Accent)
-                Text("Şarkından yapay zekâ ile klip", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
-        }
+    val clip = LocalClipboardManager.current
+    var rename by remember { mutableStateOf(false) }
+    val ready = vm.songDurationMs > 0 && !vm.busy
+    StepPage({
         UpdateCard(vm)
-        if (vm.canResume && !vm.busy) {
-            OutlinedButton({ vm.resume() }, Modifier.fillMaxWidth()) {
-                Icon(Icons.Filled.History, null); Spacer(Modifier.width(8.dp))
-                Text("Son projeye dön: ${vm.songTitle.ifBlank { "klip" }} (${vm.scenes.size} sahne)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (vm.songName.isEmpty()) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Card)
+                .border(2.dp, BrandGradient, RoundedCornerShape(28.dp)).clickable(enabled = !vm.busy) { pickSong.launch("audio/*") }.padding(vertical = 34.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (vm.busy) CircularProgressIndicator(Modifier.size(64.dp))
+                else Box(Modifier.size(64.dp).clip(CircleShape).background(BrandGradient), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.MusicNote, null, Modifier.size(34.dp), tint = Color.White)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(if (vm.busy) vm.stage else "Şarkını seç", fontWeight = FontWeight.Black, fontSize = 20.sp)
+                Text("Telefonundaki MP3 dosyası", color = Muted, fontSize = 14.sp)
             }
-        }
-        AiStatusSection(vm, openSettings)
-        Section("Şarkı", Icons.Filled.MusicNote) {
-            if (vm.songName.isNotEmpty()) {
-                Text(vm.songName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (vm.songDurationMs > 0) Text("Süre ${Lyrics.fmt(vm.songDurationMs)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(vm.songTitle, { vm.songTitle = it }, label = { Text("Klipte görünecek başlık") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-            if (vm.busy && vm.stage.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-            OutlinedButton({ pickSong.launch("audio/*") }, Modifier.fillMaxWidth()) {
-                Icon(Icons.Filled.LibraryMusic, null); Spacer(Modifier.width(8.dp)); Text(if (vm.songName.isEmpty()) "MP3 seç" else "Değiştir")
-            }
-        }
-        Section("Şarkı sözleri", Icons.Filled.Lyrics) {
-            OutlinedTextField(vm.lyricsText, { vm.lyricsText = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
-                placeholder = { Text("Sözleri yapıştır. [Nakarat] gibi etiketler otomatik ayıklanır.") })
+        } else Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ pickLyrics.launch(arrayOf("*/*")) }) { Icon(Icons.Outlined.FileOpen, null); Spacer(Modifier.width(6.dp)); Text(".lrc / .txt aç") }
-                Spacer(Modifier.weight(1f))
-                if (Lyrics.isLrc(vm.lyricsText)) AssistChip({}, { Text("Zamanlı LRC") }, leadingIcon = { Icon(Icons.Filled.Check, null) })
+                Box(Modifier.size(46.dp).clip(CircleShape).background(BrandGradient), contentAlignment = Alignment.Center) {
+                    if (vm.busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 3.dp)
+                    else Icon(Icons.Filled.MusicNote, null, tint = Color.White)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f).clickable { rename = true }) {
+                    Text(vm.songTitle.ifBlank { vm.songName }, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (vm.busy) vm.stage else "${Lyrics.fmt(vm.songDurationMs)} · adını düzelt", color = Muted, fontSize = 13.sp)
+                }
+                TextButton({ pickSong.launch("audio/*") }, enabled = !vm.busy) { Text("Değiştir") }
             }
         }
-        Section("Görsel stil", Icons.Filled.Palette) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(STYLES) { i, s -> FilterChip(vm.styleIdx == i, { vm.styleIdx = i }, { Text(s.label) }) }
+        Panel {
+            val count = remember(vm.lyricsText) { Lyrics.parse(vm.lyricsText).size }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sözler", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                if (count > 0) Text("$count satır" + if (Lyrics.isLrc(vm.lyricsText)) " · zamanlı" else "", fontSize = 13.sp, color = Good)
             }
-            OutlinedTextField(vm.extraPrompt, { vm.extraPrompt = it }, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Ekstra isteğin (isteğe bağlı)") }, placeholder = { Text("Örn. yaylada horon oynayan insanlar, kırmızı elbiseli kadın") })
+            OutlinedTextField(vm.lyricsText, { vm.lyricsText = it }, Modifier.fillMaxWidth().heightIn(min = 130.dp, max = 300.dp), shape = RoundedCornerShape(16.dp),
+                placeholder = { Text("Şarkının sözlerini buraya yapıştır") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ clip.getText()?.text?.takeIf { it.isNotBlank() }?.let { vm.lyricsText = it } }, Modifier.weight(1f)) {
+                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (vm.lyricsText.isBlank()) "Yapıştır" else "Yenisini yapıştır", maxLines = 1)
+                }
+                OutlinedButton({ pickLyrics.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
+                    Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Dosyadan", maxLines = 1)
+                }
+            }
         }
-        Section("Format", Icons.Filled.AspectRatio) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Aspect.entries.forEachIndexed { i, a ->
-                    SegmentedButton(vm.aspect == a, { vm.aspect = a }, SegmentedButtonDefaults.itemShape(i, Aspect.entries.size)) {
-                        Text(when (a) { Aspect.PORTRAIT -> "9:16 Reels"; Aspect.LANDSCAPE -> "16:9 YouTube"; Aspect.SQUARE -> "1:1" })
+        if (!vm.canResume) AiLine(vm, openSettings)
+    }) {
+        GradientButton(when { !ready -> "Önce şarkını seç"; vm.lyricsText.isBlank() -> "Sözsüz devam et"; else -> "Devam" }, enabled = ready) { vm.screen = Screen.STYLE }
+    }
+    if (rename) {
+        var t by remember { mutableStateOf(vm.songTitle) }
+        AlertDialog(onDismissRequest = { rename = false }, title = { Text("Şarkının adı") },
+            text = { OutlinedTextField(t, { t = it }, singleLine = true, supportingText = { Text("Dosya adında ve paylaşım metninde kullanılır, videoda görünmez.") }) },
+            confirmButton = { TextButton({ if (t.isNotBlank()) vm.songTitle = t.trim(); rename = false }) { Text("Kaydet") } },
+            dismissButton = { TextButton({ rename = false }) { Text("Vazgeç") } })
+    }
+}
+
+// ---------- 2. tarz ----------
+
+@Composable
+private fun StyleStep(vm: AppViewModel, openSettings: () -> Unit) {
+    var wish by remember { mutableStateOf(vm.extraPrompt.isNotBlank()) }
+    StepPage({
+        Text("Klibin nasıl görünsün?", fontWeight = FontWeight.Black, fontSize = 20.sp)
+        STYLES.indices.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { i ->
+                    val sel = vm.styleIdx == i
+                    Column(Modifier.weight(1f).clickable { vm.styleIdx = i }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
+                            .border(if (sel) 3.dp else 0.dp, if (sel) BrandGradient else SolidColor(Color.Transparent), RoundedCornerShape(18.dp))) {
+                            StyleArt(i, Modifier.fillMaxSize().padding(if (sel) 5.dp else 0.dp).clip(RoundedCornerShape(if (sel) 13.dp else 18.dp)))
+                            if (sel) Icon(Icons.Filled.CheckCircle, "Seçili", Modifier.align(Alignment.TopEnd).padding(7.dp).size(20.dp).clip(CircleShape).background(Accent2), tint = Color.White)
+                        }
+                        Text(STYLES[i].label, Modifier.padding(top = 4.dp), fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = if (sel) Color.White else Muted)
                     }
                 }
             }
+        }
+        Text("Nerede paylaşacaksın?", fontWeight = FontWeight.Black, fontSize = 20.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Aspect.LANDSCAPE to "YouTube", Aspect.PORTRAIT to "Reels, TikTok", Aspect.SQUARE to "Kare").forEach { (a, name) ->
+                val sel = vm.aspect == a
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(if (sel) Accent.copy(alpha = 0.22f) else Card)
+                    .border(2.dp, if (sel) BrandGradient else SolidColor(Color.Transparent), RoundedCornerShape(18.dp))
+                    .clickable { vm.aspect = a }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.height(42.dp), contentAlignment = Alignment.Center) {
+                        val m = maxOf(a.w, a.h)
+                        Box(Modifier.size((40f * a.w / m).dp, (40f * a.h / m).dp).border(2.dp, if (sel) Color.White else Muted, RoundedCornerShape(5.dp)))
+                    }
+                    Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(a.label, fontSize = 12.sp, color = Muted)
+                }
+            }
+        }
+        val hasLyrics = vm.lyricsText.isNotBlank()
+        Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Karaoke altyazı", Modifier.weight(1f)); Switch(vm.karaoke, { vm.karaoke = it })
+                Column(Modifier.weight(1f)) {
+                    Text("Karaoke", fontWeight = FontWeight.Bold)
+                    Text(if (hasLyrics) "Sözler videoda şarkıyla birlikte dolar" else "Söz eklemedin, videoda yazı olmayacak", fontSize = 13.sp, color = Muted)
+                }
+                Switch(vm.karaoke && hasLyrics, { vm.karaoke = it }, enabled = hasLyrics)
             }
         }
-        GradientButton("Klibi hazırla", enabled = vm.songDurationMs > 0 && !vm.busy, icon = Icons.Filled.AutoAwesome) { vm.buildScenes() }
+        if (wish) OutlinedTextField(vm.extraPrompt, { vm.extraPrompt = it }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+            label = { Text("Özel isteğin") }, placeholder = { Text("Örn. yaylada horon oynayan insanlar, kırmızı elbiseli kadın") })
+        else TextButton({ wish = true }) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("Özel istek ekle") }
+        AiLine(vm, openSettings)
+    }) {
         val est = remember(vm.songDurationMs, vm.quotaTick, vm.busy) { vm.estimate() }
-        est?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (vm.canResume) Text("Yeni klip hazırlamak son projenin sahnelerini siler (Download klasöründekiler kalır).",
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(20.dp))
+        val warn = when { vm.hasScenes -> "Şu anki sahnelerin yerine geçer"; vm.canResume -> "Son projenin sahnelerinin yerine geçer"; else -> null }
+        listOfNotNull(est, warn).joinToString("\n").takeIf { it.isNotEmpty() }?.let {
+            Text(it, Modifier.fillMaxWidth(), fontSize = 13.sp, color = Muted, textAlign = TextAlign.Center)
+        }
+        GradientButton(if (vm.hasScenes) "Klibi yeniden hazırla" else "Klibi hazırla", enabled = vm.songDurationMs > 0 && !vm.busy, icon = Icons.Filled.AutoAwesome) { vm.buildScenes() }
     }
 }
 
+// ---------- 3. sahneler ----------
+
 @Composable
-fun ScenesScreen(vm: AppViewModel) {
-    var photoFor by remember { mutableStateOf<Int?>(null) }
-    var editing by remember { mutableStateOf<Scene?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        val id = photoFor; if (uri != null && id != null) vm.setPhoto(id, uri); photoFor = null
-    }
+private fun ScenesStep(vm: AppViewModel) {
+    var openId by remember { mutableStateOf<Int?>(null) }
+    var info by remember { mutableStateOf(false) }
+    val missing = vm.scenes.count { it.imagePath == null }
+    val failed = vm.scenes.count { it.status == SceneStatus.FAILED && it.imagePath != null }
+    // zamanlama ya da sahne yazımı bitmeden durdurulduysa tamamlanacak bir şey yoktur, baştan başlanır
+    val unplanned = vm.scenes.all { it.prompt.isBlank() }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.goBack(Screen.HOME) }) { Icon(Icons.Filled.ArrowBack, "Geri") }
-            Column(Modifier.weight(1f)) {
-                Text("Sahneler (${vm.scenes.size})", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                if (vm.engineInfo.isNotEmpty()) Text(vm.engineInfo, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                vm.notice?.let { Text("ℹ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, maxLines = 3) }
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when { vm.busy -> "Hazırlanıyor"; missing > 0 || unplanned -> "Yarım kaldı"; else -> "${vm.scenes.size} sahne hazır" },
+                    Modifier.weight(1f), fontWeight = FontWeight.Black, fontSize = 20.sp)
+                if (vm.engineInfo.isNotBlank()) IconButton({ info = true }, Modifier.size(32.dp)) { Icon(Icons.Outlined.Info, "Nasıl hazırlandı", tint = Muted) }
             }
-            if (vm.busy) TextButton({ vm.goBack(Screen.SCENES) }) { Text("Durdur") }
+            if (!vm.busy && vm.scenes.isNotEmpty() && !unplanned) Text("Beğenmediğin sahneye dokun, değiştir.", fontSize = 13.sp, color = Muted)
+            vm.notice?.let { Text("ℹ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, maxLines = 3, overflow = TextOverflow.Ellipsis) }
         }
-        if (!vm.busy && vm.scenes.any { it.status == SceneStatus.FAILED }) {
-            OutlinedButton({ vm.retryFailed() }, Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Başarısız sahneleri yeniden dene")
-            }
+        val portrait = vm.aspect.h > vm.aspect.w
+        LazyVerticalGrid(GridCells.Fixed(if (portrait) 3 else 2), Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(vm.scenes, key = { it.id }) { s -> SceneTile(vm, s) { openId = s.id } }
         }
-        AnimatedVisibility(vm.busy) {
-            Column(Modifier.padding(horizontal = 18.dp)) {
-                Text(vm.stage, fontSize = 13.sp, color = Accent)
-                LinearProgressIndicator(progress = { vm.progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-            }
-        }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(vm.scenes, key = { it.id }) { s ->
-                SceneCard(vm.aspect, s,
-                    onRegen = { vm.regenerate(s.id) },
-                    onPhoto = { photoFor = s.id; picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    onEdit = { editing = s },
-                    onDelete = { vm.deleteScene(s.id) })
-            }
-        }
-        Box(Modifier.padding(16.dp)) {
-            val ready = vm.scenes.isNotEmpty() && vm.scenes.all { it.imagePath != null }
-            GradientButton(if (ready) "Videoyu oluştur" else "Görseller hazırlanıyor…", enabled = ready && !vm.busy, icon = Icons.Filled.Movie) { vm.render() }
-        }
-    }
-    editing?.let { s ->
-        var text by remember(s.id) { mutableStateOf(s.prompt) }
-        AlertDialog(onDismissRequest = { editing = null },
-            title = { Text("Sahne ${s.id + 1} istemi") },
-            text = { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp)) },
-            confirmButton = { TextButton({ vm.editPrompt(s.id, text); editing = null }) { Text("Yeniden üret") } },
-            dismissButton = { TextButton({ editing = null }) { Text("Vazgeç") } })
-    }
-}
-
-@Composable
-private fun SceneCard(aspect: Aspect, s: Scene, onRegen: () -> Unit, onPhoto: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
-    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Card)) {
-        Row(Modifier.padding(10.dp)) {
-            val ratio = aspect.w / aspect.h.toFloat()
-            Box(Modifier.width(if (ratio < 1) 96.dp else 150.dp).aspectRatio(ratio).clip(RoundedCornerShape(14.dp)).background(Color(0xFF241B30)),
-                contentAlignment = Alignment.Center) {
-                if (s.imagePath != null) AsyncImage(s.imagePath, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                when (s.status) {
-                    SceneStatus.WORKING, SceneStatus.PENDING -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
-                    SceneStatus.FAILED -> Icon(Icons.Filled.ErrorOutline, null, tint = Accent2)
-                    else -> {}
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (vm.busy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(vm.stage, Modifier.weight(1f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (vm.running) TextButton({ vm.goBack(Screen.SCENES) }) { Text("Durdur") }
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("${s.id + 1}  ·  ${Lyrics.fmt(s.startMs)}–${Lyrics.fmt(s.endMs)}" + if (s.source.isNotEmpty()) "  ·  ${s.source}" else "",
-                    fontSize = 12.sp, color = Accent)
-                Text(s.lyrics.ifEmpty { if (s.id == 0) "♪ giriş" else "♪ müzik arası" }, fontStyle = FontStyle.Italic, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(s.prompt, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(onClick = onEdit))
-                s.error?.let { Text(it, fontSize = 11.sp, color = Accent2, maxLines = 1) }
-                Row {
-                    IconButton(onRegen) { Icon(Icons.Filled.Refresh, "Yeniden üret") }
-                    IconButton(onPhoto) { Icon(Icons.Outlined.AddPhotoAlternate, "Fotoğraf koy") }
-                    IconButton(onEdit) { Icon(Icons.Outlined.Edit, "İstemi düzenle") }
-                    IconButton(onDelete) { Icon(Icons.Outlined.Delete, "Sahneyi sil") }
+                LinearProgressIndicator({ vm.progress }, Modifier.fillMaxWidth().height(8.dp).clip(CircleShape))
+            } else {
+                if (failed > 0) TextButton({ vm.retryFailed() }, Modifier.fillMaxWidth()) { Text("$failed sahne yenilenemedi, yeniden dene") }
+                when {
+                    unplanned -> GradientButton("Baştan başla", icon = Icons.Filled.Refresh) { vm.buildScenes() }
+                    missing > 0 -> GradientButton("Eksik sahneleri tamamla ($missing)", icon = Icons.Filled.Refresh) { vm.retryFailed() }
+                    else -> GradientButton("Videoyu oluştur", icon = Icons.Filled.Movie) { vm.render() }
                 }
             }
         }
     }
+    openId?.let { id -> SceneSheet(vm, id) { openId = null } }
+    if (info) AlertDialog(onDismissRequest = { info = false }, title = { Text("Nasıl hazırlandı") },
+        text = { Text(vm.engineInfo.split(" · ").joinToString("\n")) }, confirmButton = { TextButton({ info = false }) { Text("Tamam") } })
 }
 
 @Composable
-fun ExportScreen(vm: AppViewModel) {
+private fun SceneImage(vm: AppViewModel, s: Scene, modifier: Modifier) {
+    Box(modifier.background(CardHi), contentAlignment = Alignment.Center) {
+        if (s.imagePath != null) AsyncImage(s.imagePath, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        when {
+            s.status == SceneStatus.WORKING && vm.busy -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+            s.status == SceneStatus.FAILED -> Icon(Icons.Filled.ErrorOutline, "Olmadı", tint = Accent2)
+            s.imagePath == null -> Icon(Icons.Outlined.Image, null, tint = Muted.copy(alpha = 0.4f))
+        }
+    }
+}
+
+private fun lyricOf(s: Scene) = s.lyrics.ifEmpty { if (s.id == 0) "♪ giriş" else "♪ müzik" }
+
+@Composable
+private fun SceneTile(vm: AppViewModel, s: Scene, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().aspectRatio(vm.aspect.w / vm.aspect.h.toFloat()).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
+        SceneImage(vm, s, Modifier.fillMaxSize())
+        Text(lyricOf(s), Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000)))).padding(start = 8.dp, end = 8.dp, top = 16.dp, bottom = 6.dp),
+            fontSize = 11.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (s.checked && s.error != null) Icon(Icons.Filled.Warning, "Kusurlu olabilir", Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp), tint = Color(0xFFFFC857))
+    }
+}
+
+/** Dokunulan sahne: büyük görsel ve yapılabilecek dört şey. Yenilenirken açık kalır, sonuç burada görünür. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SceneSheet(vm: AppViewModel, id: Int, onClose: () -> Unit) {
+    val s = vm.scenes.firstOrNull { it.id == id }
+    if (s == null) { LaunchedEffect(Unit) { onClose() }; return }
+    var edit by remember { mutableStateOf(false) }
+    var text by remember(s.prompt) { mutableStateOf(s.prompt) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? -> uri?.let { vm.setPhoto(id, it) } }
+    val free = !vm.busy && !vm.running && s.prompt.isNotBlank()
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Card) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            val ratio = vm.aspect.w / vm.aspect.h.toFloat()
+            SceneImage(vm, s, (if (ratio < 1) Modifier.height(320.dp).aspectRatio(ratio, true) else Modifier.fillMaxWidth().heightIn(max = 320.dp).aspectRatio(ratio)).clip(RoundedCornerShape(20.dp)))
+            Text(lyricOf(s), fontStyle = FontStyle.Italic, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text("${Lyrics.fmt(s.startMs)}–${Lyrics.fmt(s.endMs)}" + if (s.source.isNotEmpty()) " · ${s.source}" else "", fontSize = 12.sp, color = Muted)
+            s.error?.let { Text(it, fontSize = 12.sp, color = Accent2, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            if (edit) {
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp), label = { Text("Sahnenin tarifi") }, shape = RoundedCornerShape(16.dp))
+                GradientButton("Bu tarifle çiz", enabled = free && text.isNotBlank(), icon = Icons.Filled.Brush) { vm.editPrompt(id, text.trim()); edit = false }
+                TextButton({ edit = false; text = s.prompt }) { Text("Vazgeç") }
+            } else {
+                GradientButton(if (vm.busy) "Çiziliyor…" else "Yeniden çiz", enabled = free, icon = Icons.Filled.Refresh) { vm.regenerate(id) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SheetAction("Fotoğrafım", Icons.Outlined.AddPhotoAlternate, free, Modifier.weight(1f)) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                    SheetAction("Tarifi değiştir", Icons.Outlined.Edit, free, Modifier.weight(1f)) { edit = true }
+                    SheetAction("Sahneyi sil", Icons.Outlined.Delete, free && vm.scenes.size > 1, Modifier.weight(1f)) { vm.deleteScene(id); onClose() }
+                }
+                if (vm.busy) Text("İş bitince değiştirebilirsin.", fontSize = 12.sp, color = Muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(text: String, icon: ImageVector, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val tint = if (enabled) Color.White else Muted.copy(alpha = 0.4f)
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(CardHi).clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, null, tint = tint); Text(text, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = tint, maxLines = 1)
+    }
+}
+
+// ---------- 4. video ----------
+
+@Composable
+private fun VideoStep(vm: AppViewModel) {
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.goBack(Screen.SCENES) }) { Icon(Icons.Filled.ArrowBack, "Geri") }
-            Text("Klip", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        }
-        val uri = vm.outputUri
-        if (uri == null) {
-            Spacer(Modifier.height(60.dp))
-            Box(contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(progress = { vm.progress }, modifier = Modifier.size(160.dp), strokeWidth = 10.dp)
-                Text("%${(vm.progress * 100).toInt()}", fontSize = 30.sp, fontWeight = FontWeight.Black)
-            }
-            Text(vm.stage)
-            Text("Video telefonunun donanım kodlayıcısıyla hazırlanıyor.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            val player = remember(uri) { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(uri)); prepare() } }
-            DisposableEffect(player) { onDispose { player.release() } }
-            AndroidView({ PlayerView(it).apply { this.player = player } },
-                Modifier.fillMaxWidth().aspectRatio(vm.aspect.w / vm.aspect.h.toFloat()).clip(RoundedCornerShape(20.dp)))
-            Text("Galeride Movies/SozMuzikKlipAI klasörüne kaydedildi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            GradientButton("Paylaş", icon = Icons.Filled.Share) { vm.shareIntent()?.let(ctx::startActivity) }
-            vm.social?.let { s ->
-                Section("Paylaşım metni", Icons.Filled.Tag) {
-                    Text(s, fontSize = 14.sp)
-                    TextButton({ clip.setText(AnnotatedString(s)) }) { Icon(Icons.Outlined.ContentCopy, null); Spacer(Modifier.width(6.dp)); Text("Kopyala") }
+    val uri = vm.outputUri
+    if (uri == null) {
+        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (vm.busy) {
+                Box(contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator({ vm.progress }, Modifier.size(180.dp), strokeWidth = 12.dp)
+                    Text("%${(vm.progress * 100).toInt()}", fontSize = 34.sp, fontWeight = FontWeight.Black)
                 }
+                Text(vm.stage)
+                TextButton({ vm.goBack(Screen.SCENES) }) { Text("Durdur") }
+            } else {
+                Text("Video tamamlanmadı", fontWeight = FontWeight.Black, fontSize = 20.sp)
+                GradientButton("Yeniden dene", icon = Icons.Filled.Refresh) { vm.render() }
             }
         }
+        return
     }
-}
-
-@Composable
-fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
-    AlertDialog(onDismissRequest = onClose, title = { Text("Yapay zekâ servisleri") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Etkin olanlar yukarıdan aşağı sırayla denenir; biri çalışmazsa sıradakine geçilir. Ücretsiz olanlar varsayılan olarak açık.",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                com.virtus.sozklip.data.Kind.values().forEach { kind ->
-                    Text(kind.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Accent)
-                    com.virtus.sozklip.data.Providers.all.filter { it.kind == kind }.forEach { ProviderCard(vm, it) }
-                }
-                HorizontalDivider()
-                UpdateRow(vm)
-            }
-        },
-        confirmButton = { TextButton(onClose) { Text("Tamam") } })
-}
-
-@Composable
-private fun ProviderCard(vm: AppViewModel, pr: com.virtus.sozklip.data.Provider) {
-    val prefs = vm.prefs
-    var on by remember { mutableStateOf(prefs.on(pr)) }
-    var key by remember { mutableStateOf(prefs.key(pr)) }
-    var extra by remember { mutableStateOf(prefs.extra(pr)) }
-    var model by remember { mutableStateOf(prefs.model(pr)) }
-    var open by remember { mutableStateOf(false) }
-    val ready = on && (!pr.needsKey || key.isNotBlank()) && (pr.extraLabel == null || extra.isNotBlank())
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable { open = !open }) {
-                    Text(pr.name, fontWeight = FontWeight.SemiBold)
-                    Text(pr.price + when { !on -> " · kapalı"; ready -> " · hazır"; else -> " · anahtar gerekli" }, fontSize = 12.sp,
-                        color = if (ready) Accent else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(on, { on = it; prefs.setOn(pr, it); if (it) open = true })
-            }
-            if (open || (on && !ready)) {
-                if (pr.keyFrom == null) {
-                    SecretField(if (pr.needsKey) "API anahtarı" else "API anahtarı (isteğe bağlı)", prefs.key(pr), secret = true) { key = it; prefs.setKey(pr, it) }
-                } else Text("Anahtarı ${com.virtus.sozklip.data.Providers.byId(pr.keyFrom).name} alanından kullanır.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                pr.extraLabel?.let { l -> SecretField(l, prefs.extra(pr), secret = false) { extra = it; prefs.setExtra(pr, it) } }
-                OutlinedTextField(model, { model = it; prefs.setModel(pr, it.ifBlank { pr.defModel }) }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                KeyHelp(pr.url, "Anahtar sayfasını aç", pr.steps)
-            }
+    StepPage({
+        val player = remember(uri) { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(uri)); prepare() } }
+        DisposableEffect(player) { onDispose { player.release() } }
+        val ratio = vm.aspect.w / vm.aspect.h.toFloat()
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AndroidView({ PlayerView(it) }, (if (ratio < 1) Modifier.height(440.dp).aspectRatio(ratio, true) else Modifier.fillMaxWidth().aspectRatio(ratio)).clip(RoundedCornerShape(20.dp)),
+                update = { it.player = player })
         }
-    }
-}
-
-/** Anahtar alanı: Yapıştır, Göster/Gizle ve Kaydet düğmeleri; kaydedilince "Kaydedildi" görünür. */
-@Composable
-private fun SecretField(label: String, saved: String, secret: Boolean, onSave: (String) -> Unit) {
-    var text by remember { mutableStateOf(saved) }
-    var stored by remember { mutableStateOf(saved) }
-    var show by remember { mutableStateOf(!secret) }
-    val clip = LocalClipboardManager.current
-    val dirty = text.trim() != stored
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
-            supportingText = {
-                Text(when { dirty -> "Kaydedilmedi"; stored.isNotBlank() -> "Kaydedildi ✓"; else -> "Boş" },
-                    color = if (dirty) Accent2 else MaterialTheme.colorScheme.onSurfaceVariant)
-            })
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton({ clip.getText()?.text?.trim()?.let { text = it } }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Yapıştır")
-            }
-            if (secret) OutlinedButton({ show = !show }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Icon(if (show) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp)); Text(if (show) "Gizle" else "Göster")
-            }
-            Button({ val v = text.trim(); onSave(v); stored = v; text = v }, enabled = dirty, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                Icon(Icons.Filled.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Kaydet")
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CheckCircle, null, tint = Good); Spacer(Modifier.width(8.dp)); Text("Klibin galeriye kaydedildi")
         }
-    }
-}
-
-@Composable
-fun KeyHelp(url: String, label: String, steps: String) {
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    Column {
-        OutlinedButton({ runCatching { uri.openUri(url) } }) { Text(label) }
-        Text(steps, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** Ana ekran: anahtarı girilmiş servisler, kalan hak / bugünkü kullanım ve aç/kapa. */
-@Composable
-private fun AiStatusSection(vm: AppViewModel, openSettings: () -> Unit) {
-    val prefs = vm.prefs
-    val tick = vm.quotaTick
-    LaunchedEffect(Unit) { vm.checkQuotas() }
-    val list = remember(tick) { com.virtus.sozklip.data.Providers.all.filter { !it.needsKey || prefs.key(it).isNotBlank() } }
-    Section("Yapay zekâ servisleri", Icons.Filled.AutoAwesome) {
-        if (list.isEmpty()) Text("Anahtar girilmiş servis yok. Ayarlar'dan ekle.", fontSize = 13.sp)
-        list.forEach { pr ->
-            key(pr.id, tick) {
-                var on by remember { mutableStateOf(prefs.on(pr)) }
-                val used = prefs.usedToday(pr)
-                val parts = mutableListOf<String>()
-                if (prefs.exhausted(pr)) parts += "kota bitti, " + java.text.SimpleDateFormat("HH:mm", java.util.Locale("tr")).format(java.util.Date(prefs.exhaustedUntil(pr))) + "'de yenilenir; sıradaki kullanılıyor"
-                prefs.remote(pr).takeIf { it.isNotBlank() }?.let { parts += it }
-                parts += when (pr.id) {
-                    "cloudflare" -> "bugün $used görsel · tahmini kalan ~${(170 - used).coerceAtLeast(0)}"
-                    else -> "bugün $used istek (uygulama sayacı)"
-                }
-                prefs.lastError(pr).takeIf { it.isNotBlank() && !prefs.exhausted(pr) }?.let { parts += "son hata: $it" }
+        vm.social?.let { s ->
+            Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${pr.name} · ${pr.kind.title.substringBefore(' ')}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(parts.joinToString(" · "), fontSize = 12.sp,
-                            color = if (prefs.exhausted(pr)) Accent2 else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(on, { on = it; vm.toggle(pr, it) })
+                    Text("Paylaşım metni", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    TextButton({ clip.setText(AnnotatedString(s)) }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Kopyala") }
                 }
+                Text(s, fontSize = 14.sp, color = Muted)
             }
         }
-        Row {
-            TextButton({ vm.checkQuotas() }) { Text("Kotaları yenile") }
-            TextButton(openSettings) { Text("Servisleri düzenle") }
-        }
+    }) {
+        GradientButton("Paylaş", icon = Icons.Filled.Share) { vm.shareIntent()?.let(ctx::startActivity) }
+        TextButton({ vm.newClip() }, Modifier.fillMaxWidth()) { Text("Yeni klip yap") }
     }
 }
