@@ -240,7 +240,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
                 "together" -> { exec(get("https://api.together.xyz/v1/models", b)); "anahtar geçerli" }
                 "openai_img" -> { exec(get("https://api.openai.com/v1/models", b)); "anahtar geçerli" }
                 in openAiBase -> { exec(get(openAiBase.getValue(pr.id) + "/models", b)); "anahtar geçerli" }
-                "pollinations" -> "anahtarsız: 15 sn'de bir görsel"
+                "pollinations" -> if (prefs.key(pr).isBlank()) "anahtarsız deneniyor" else "anahtar girildi"
                 else -> "servis kalan hakkı göstermiyor"
             }.also { prefs.setRemote(pr, it) }
         } catch (e: Exception) {

@@ -172,6 +172,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cf = Providers.byId("cloudflare")
         return when {
             prefs.active(Kind.IMAGE).isEmpty() -> "Görsel servisi yok ya da hakkı doldu, ayarlamak için dokun" to true
+            !prefs.usable(cf) && prefs.active(Kind.IMAGE).all { it.id == "pollinations" && prefs.key(it).isBlank() } ->
+                "Görseller için ücretsiz Cloudflare anahtarını ekle" to true
             Providers.all.none { it.kind == Kind.TEXT && prefs.usable(it) } -> "Ücretsiz Gemini anahtarını ekle, sahneler sözlerin anlamına göre yazılsın" to true
             prefs.active(Kind.TEXT).isEmpty() -> "Metin servislerinin hakkı şimdilik dolu, sahneler basit yazılır" to true
             prefs.usable(cf) && !prefs.exhausted(cf) -> "Yapay zekâ hazır · bugün ~${(170 - prefs.usedToday(cf)).coerceAtLeast(0)} görsel hakkı" to false
@@ -367,7 +369,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             done++; progress = done / ids.size.toFloat()
         }
-        down?.let { error = "$it\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Eksik sahneleri tamamla\"ya bas."; return@coroutineScope }
+        down?.let { error = "${it.replace(Regex("https?://\\S+"), "").take(180)}\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Eksik sahneleri tamamla\"ya bas."; return@coroutineScope }
         val again = RetryPolicy.targets(scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }, retriesLeft)
         if (again.isNotEmpty()) { stage = "Başarısız sahneler bir kez daha deneniyor…"; generateImages(again, retriesLeft - 1, withVideo = false) }
         if (withVideo) { if (audit) auditImages(); makeVideos(ids) }

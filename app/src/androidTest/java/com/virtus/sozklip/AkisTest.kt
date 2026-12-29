@@ -100,6 +100,6 @@ class AkisTest {
 
         dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); shot("10-ayarlar")
         tap("Google Gemini"); find("Yapıştır"); shot("11-ayarlar-anahtar")
-        dev.pressBack(); find("sahne hazır")
+        dev.pressBack(); find("Eksik sahneleri tamamla")
     }
 }

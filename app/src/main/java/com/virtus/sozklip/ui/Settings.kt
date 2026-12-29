@@ -67,7 +67,7 @@ private val FREE_ROLES = mapOf(
     "gemini" to "Şarkıyı dinler, sahneleri yazar, görselleri denetler",
     "groq" to "Karaoke zamanını kelime kelime bulur, sahne yazmada yedek",
     "cloudflare" to "Görselleri çizer, günde yaklaşık 170 görsel",
-    "pollinations" to "Yedek çizer, anahtar istemez",
+    "pollinations" to "Yedek çizer",
 )
 
 @Composable
@@ -87,8 +87,8 @@ private fun ProviderCard(vm: AppViewModel, pr: Provider) {
                 Column(Modifier.weight(1f).clickable { open = !open }) {
                     Text(pr.name, fontWeight = FontWeight.SemiBold)
                     Text(FREE_ROLES[pr.id] ?: pr.price, fontSize = 12.sp, color = Muted)
-                    Text(when { !on -> "Kapalı"; ready -> "Hazır" + usage?.let { " · $it" }.orEmpty(); else -> "Anahtar gerekli, eklemek için dokun" },
-                        fontSize = 12.sp, color = when { !on -> Muted; ready && !prefs.exhausted(pr) -> Good; else -> Accent2 })
+                    Text(when { !on -> "Kapalı"; ready -> (if (prefs.lastError(pr).isBlank()) "Hazır" else "Sorun var") + usage?.let { " · $it" }.orEmpty(); else -> "Anahtar gerekli, eklemek için dokun" },
+                        fontSize = 12.sp, color = when { !on -> Muted; ready && !prefs.exhausted(pr) && prefs.lastError(pr).isBlank() -> Good; else -> Accent2 })
                 }
                 Switch(on, { on = it; vm.toggle(pr, it); if (it && !ready) open = true })
             }
@@ -114,7 +114,7 @@ private fun usageText(vm: AppViewModel, pr: Provider): String {
     return listOfNotNull(
         prefs.remote(pr).takeIf { it.isNotBlank() },
         if (pr.id == "cloudflare") "bugün ~${(170 - used).coerceAtLeast(0)} görsel kaldı" else "bugün $used istek",
-        prefs.lastError(pr).takeIf { it.isNotBlank() }?.let { "son hata: $it" },
+        prefs.lastError(pr).takeIf { it.isNotBlank() }?.let { if ("401" in it || "403" in it) "anahtar gerekli ya da geçersiz" else "son hata: ${it.take(60)}" },
     ).joinToString(" · ")
 }
 

@@ -246,7 +246,7 @@ private fun SongStep(vm: AppViewModel, openSettings: () -> Unit) {
                 placeholder = { Text("Şarkının sözlerini buraya yapıştır") })
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton({ clip.getText()?.text?.takeIf { it.isNotBlank() }?.let { vm.lyricsText = it } }, Modifier.weight(1f)) {
-                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (vm.lyricsText.isBlank()) "Yapıştır" else "Yenisini yapıştır", maxLines = 1)
+                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Yapıştır", maxLines = 1)
                 }
                 OutlinedButton({ pickLyrics.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
                     Icon(Icons.Outlined.FileOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Dosyadan", maxLines = 1)
@@ -346,7 +346,7 @@ private fun ScenesStep(vm: AppViewModel) {
                     Modifier.weight(1f), fontWeight = FontWeight.Black, fontSize = 20.sp)
                 if (vm.engineInfo.isNotBlank()) IconButton({ info = true }, Modifier.size(32.dp)) { Icon(Icons.Outlined.Info, "Nasıl hazırlandı", tint = Muted) }
             }
-            if (!vm.busy && vm.scenes.isNotEmpty() && !unplanned) Text("Beğenmediğin sahneye dokun, değiştir.", fontSize = 13.sp, color = Muted)
+            if (!vm.busy && missing == 0 && !unplanned) Text("Beğenmediğin sahneye dokun, değiştir.", fontSize = 13.sp, color = Muted)
             vm.notice?.let { Text("ℹ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, maxLines = 3, overflow = TextOverflow.Ellipsis) }
         }
         val portrait = vm.aspect.h > vm.aspect.w
