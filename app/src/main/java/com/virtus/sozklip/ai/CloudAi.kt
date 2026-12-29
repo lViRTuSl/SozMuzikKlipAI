@@ -70,6 +70,13 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     suspend fun video(pr: Provider, image: ByteArray, prompt: String, aspect: String, onWait: (String) -> Unit): ByteArray =
         track(pr) { videoRaw(pr, image, prompt, aspect, onWait) }
 
+    /** Gemini'ye şarkıyı dinletir (kota sayacı metinle ortak: aynı model, aynı hak). */
+    suspend fun listen(pr: Provider, mp3: ByteArray, prompt: String): String =
+        track(pr) { GeminiCloud(prefs.key(pr), http).text(prefs.model(pr), prompt, json = true, audio = mp3) }
+    /** Gemini'ye birkaç sahne görselini tek istekte gösterir. */
+    suspend fun look(pr: Provider, images: List<Pair<Int, ByteArray>>, prompt: String): String =
+        track(pr) { GeminiCloud(prefs.key(pr), http).look(prefs.model(pr), prompt, images) }
+
     private suspend fun textRaw(pr: Provider, prompt: String, json: Boolean): String {
         val key = prefs.key(pr); val model = prefs.model(pr)
         return when (pr.id) {

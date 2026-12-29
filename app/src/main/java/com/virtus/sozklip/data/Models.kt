@@ -24,6 +24,8 @@ data class Scene(
     val status: SceneStatus = SceneStatus.PENDING,
     val source: String = "",
     val error: String? = null,
+    /** Görsel denetiminden geçti (ya da kullanıcı kendisi yeniledi): bir daha bakılmaz. */
+    val checked: Boolean = false,
 )
 
 enum class Aspect(val w: Int, val h: Int, val label: String, val composition: String) {
@@ -38,7 +40,7 @@ val STYLES = listOf(
     VisualStyle("Sinematik", "cinematic film still, anamorphic lens, dramatic lighting, shallow depth of field, rich color grading"),
     VisualStyle("Gerçekçi", "photorealistic photograph, natural light, 85mm lens, fine detail"),
     VisualStyle("Anime", "anime key visual, studio quality, vibrant colors, detailed painted background"),
-    VisualStyle("Neon", "neon noir night, glowing signs, rain reflections, synthwave palette"),
+    VisualStyle("Neon", "neon noir night, abstract glowing neon light, rain reflections, synthwave palette"),
     VisualStyle("Sulu boya", "soft watercolor painting, paper texture, gentle washes of color"),
     VisualStyle("Retro 80'ler", "1980s retro film look, VHS grain, warm faded colors"),
     VisualStyle("3D animasyon", "3D animated feature film style, soft global illumination, expressive characters"),

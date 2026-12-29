@@ -70,6 +70,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var lines: List<LyricLine> = emptyList()
     private var analysis: AudioTools.Analysis? = null
     private var bible = ""
+    private var mood: SongMood? = null
     private var job: Job? = null
     private val songFile get() = File(work, "song.mp3")
     private val style get() = STYLES[styleIdx].desc
@@ -90,7 +91,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val snap = runCatching { ProjectJson.read(projectFile.readText()) }.getOrNull() ?: return
         songName = snap.songName; songTitle = snap.songTitle; songDurationMs = snap.durationMs; lyricsText = snap.lyricsText
         extraPrompt = snap.extraPrompt; styleIdx = snap.styleIdx.coerceIn(0, STYLES.lastIndex); aspect = snap.aspect; karaoke = snap.karaoke
-        bible = snap.bible; engineInfo = snap.engineInfo; lines = snap.lines
+        bible = snap.bible; engineInfo = snap.engineInfo; lines = snap.lines; mood = snap.mood
         scenes = snap.scenes.map { sc -> if (sc.imagePath != null && !File(sc.imagePath).exists()) sc.copy(imagePath = null, status = SceneStatus.FAILED, error = "görsel dosyası yok") else sc }
         canResume = scenes.isNotEmpty()
         viewModelScope.launch {
@@ -102,7 +103,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persist() {
         if (scenes.isEmpty()) return
-        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes)
+        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes, mood)
         saveJob?.cancel()
         saveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(700)
@@ -216,6 +217,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return Lyrics.distribute(parsed, durationMs)
     }
 
+    /** Gemini'ye bağlı ek adımlar (dinleme, denetim) için: hak yoksa ya da hata olursa null döner, klip üretimi durmaz. */
+    private suspend fun <T> optionalGemini(what: String, block: suspend (Provider) -> T): T? {
+        if (!prefs.usable(gemini)) return null
+        for (attempt in 0..1) {
+            val wait = prefs.exhaustedUntil(gemini) - System.currentTimeMillis()
+            if (wait > 90_000) { notice = "$what atlandı: Gemini hakkı şimdilik dolu"; return null }
+            if (wait > 0) delay(wait + 500)
+            try { return block(gemini) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                val temporary = prefs.exhausted(gemini) || e is java.io.IOException || (e as? GeminiException)?.code in 500..599
+                if (attempt == 1 || !temporary) { notice = "$what atlandı (${e.message?.take(60)})"; return null }
+                delay(4000)
+            }
+        }
+        return null
+    }
+
+    /** Şarkıyı Gemini'ye bir kez dinletir; aynı MP3 için sonuç projede saklanır, yeniden istek gitmez. */
+    private suspend fun listenSong(an: AudioTools.Analysis): SongMood? {
+        val size = songFile.length()
+        mood?.takeIf { it.songBytes == size }?.let { return it }
+        if (!prefs.usable(gemini)) return null
+        if (size > 14_000_000) { notice = "Şarkı dinleme atlandı: dosya 14 MB'tan büyük"; return null } // istek sınırı 20 MB (base64 ile büyür)
+        stage = "Gemini şarkıyı dinliyor: duygu, tempo, nakarat…"
+        val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
+        return optionalGemini("Şarkı dinleme") { pr ->
+            SongMood.read(org.json.JSONObject(GeminiCloud.cleanJson(ai.listen(pr, bytes, Planner.listenPrompt(an.durationMs, an.bpm)))), an.durationMs)
+                ?: throw Exception("anlaşılır yanıt gelmedi")
+        }?.copy(songBytes = size)
+    }
+
     // ---------- sahneleri oluştur ----------
     fun buildScenes() {
         val an = analysis ?: run { error = "Önce MP3 seç"; return }
@@ -233,7 +264,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     parsed.first().startMs >= 0 -> parsed.also { engineInfo = "Zamanlama: LRC" }
                     else -> alignAuto(parsed, an.durationMs, cl)
                 }
-                // 2) ritme oturan sahneler
+                // 2) şarkının duygusu, temposu ve bölümleri (olmazsa atlanır), sonra ritme oturan sahneler
+                mood = listenSong(an)
+                if (mood != null) engineInfo += " · Gemini şarkıyı dinledi"
                 stage = "Sahneler ritme göre bölünüyor…"
                 var sc = Planner.segment(lines, an.durationMs, an.beatsMs)
                 scenes = sc
@@ -241,7 +274,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 stage = "Sözlerin anlamı ve duygusu sahnelere çevriliyor…"
                 val plan = try {
                     var who = ""
-                    Planner.writeWithLlm({ p -> askText(p).let { who = it.second; it.first } }, songTitle, style, extraPrompt, aspect, lines, sc)
+                    Planner.writeWithLlm({ p -> askText(p).let { who = it.second; it.first } }, songTitle, style, extraPrompt, aspect, lines, sc, mood)
                         .also { engineInfo += " · Metin: $who" }
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
                     engineInfo += " · Metin: yedek (${e.message?.take(60)})"
@@ -249,7 +282,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 bible = plan.bible; sc = plan.scenes; scenes = sc; persist(); canResume = true
                 saveToProject("sahneler.txt", buildString {
-                    appendLine("$songTitle — ${STYLES[styleIdx].label}"); appendLine(engineInfo); appendLine("Hikâye: $bible"); appendLine()
+                    appendLine("$songTitle — ${STYLES[styleIdx].label}"); appendLine(engineInfo); appendLine("Hikâye: $bible")
+                    mood?.let { m ->
+                        appendLine("Müzik: ${m.summary} (${m.tempo})")
+                        m.sections.forEach { appendLine("  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)} ${it.type}, enerji ${it.energy}/10, ${it.mood}") }
+                    }
+                    appendLine()
                     sc.forEach { appendLine("Sahne ${it.id + 1}  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)}\nSöz: ${it.lyrics}\nİstem: ${it.prompt}\n") }
                 }.toByteArray(), "text/plain")
                 // 4) görseller
@@ -259,7 +297,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun generateImages(ids: List<Int>, retriesLeft: Int = 1, withVideo: Boolean = true): Unit = coroutineScope {
+    private suspend fun generateImages(ids: List<Int>, retriesLeft: Int = 1, withVideo: Boolean = true, audit: Boolean = true): Unit = coroutineScope {
         images.reset()
         var down: String? = null; var done = 0
         for (id in ids) {
@@ -269,11 +307,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (s.userPhoto) { done++; continue }
             update(id) { it.copy(status = SceneStatus.WORKING, error = null) }
             try {
-                val f = File(work, "scene_${id}_${System.currentTimeMillis()}.jpg")
-                val src = images.generate(Planner.finalPrompt(s, bible, style, aspect), aspect.w, aspect.h, seed = 1000 + id, out = f)
-                dropFiles(s)
-                update(id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null) }
-                saveToProject("sahne_%02d.jpg".format(id + 1), f.readBytes(), "image/jpeg")
+                makeImage(s, s.prompt, seed = 1000 + id)
             } catch (e: CancellationException) { throw e
             } catch (e: ProviderDown) {
                 down = e.message; update(id) { it.copy(status = SceneStatus.FAILED, error = "servis yok") }
@@ -285,7 +319,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         down?.let { error = "$it\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Başarısız sahneleri yeniden dene\"ye bas."; return@coroutineScope }
         val again = RetryPolicy.targets(scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }, retriesLeft)
         if (again.isNotEmpty()) { stage = "Başarısız sahneler bir kez daha deneniyor…"; generateImages(again, retriesLeft - 1, withVideo = false) }
-        if (withVideo) makeVideos(ids)
+        if (withVideo) { if (audit) auditImages(); makeVideos(ids) }
+    }
+
+    /** Sahnenin görselini üretir; yeni görsel gelmeden eskisi silinmez. */
+    private suspend fun makeImage(s: Scene, prompt: String, seed: Int, freeOnly: Boolean = false) {
+        val f = File(work, "scene_${s.id}_${System.currentTimeMillis()}.jpg")
+        val src = images.generate(Planner.finalPrompt(s.copy(prompt = prompt), bible, style, aspect), aspect.w, aspect.h, seed, f, freeOnly)
+        dropFiles(s)
+        update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false) }
+        saveToProject("sahne_%02d.jpg".format(s.id + 1), f.readBytes(), "image/jpeg")
+    }
+
+    /** Gemini görsellere bakar; yazı çıkan ya da başı kesilen sahneler sınırlı sayıda yeniden üretilir. Gemini yoksa atlanır. */
+    private suspend fun auditImages() {
+        val ids = scenes.filter { it.imagePath != null && it.status == SceneStatus.DONE && !it.userPhoto && !it.checked }.map { it.id }
+        if (ids.isEmpty() || !prefs.usable(gemini)) return
+        val bad = LinkedHashMap(lookAt(ids))
+        var budget = SceneAudit.budget(ids.size); var renewed = 0
+        for (round in 1..SceneAudit.ROUNDS) {
+            val redo = bad.entries.take(budget).map { it.key to it.value }
+            if (redo.isEmpty()) break
+            val made = mutableListOf<Int>()
+            for ((k, r) in redo.withIndex()) {
+                val (id, issue) = r
+                val s = scenes.firstOrNull { it.id == id } ?: continue
+                stage = "Kusurlu sahne ${k + 1}/${redo.size} yenileniyor (${issue.label})…"
+                try { makeImage(s, issue.hint + s.prompt, seed = 1000 + id + round * 7919, freeOnly = true); made += id }
+                catch (e: CancellationException) { throw e } catch (e: ProviderDown) { break } catch (e: Exception) { /* eski görsel kalır */ }
+            }
+            if (made.isEmpty()) break
+            budget -= made.size; renewed += made.size
+            made.forEach { bad.remove(it) }
+            bad.putAll(lookAt(made))
+        }
+        bad.forEach { (id, issue) -> update(id) { it.copy(checked = true, error = "Denetim: ${issue.label}; istersen yenile") } }
+        val looked = scenes.count { it.id in ids && it.checked }
+        if (looked > 0) notice = "Görsel denetimi: $looked sahneye bakıldı" + (if (renewed > 0) ", $renewed yenileme yapıldı" else ", sorun yok".takeIf { bad.isEmpty() }.orEmpty()) +
+            (if (bad.isNotEmpty()) ", ${bad.size} sahne kusurlu kaldı" else "") + (if (looked < ids.size) ", ${ids.size - looked} sahneye bakılamadı" else "")
+    }
+
+    /** Görselleri toplu denetler: temizleri işaretler, kusurluları döndürür; Gemini durursa kalanlar bakılmadan geçilir. */
+    private suspend fun lookAt(ids: List<Int>): Map<Int, SceneAudit.Issue> {
+        val bad = LinkedHashMap<Int, SceneAudit.Issue>()
+        var n = 0
+        for (chunk in ids.chunked(SceneAudit.BATCH)) {
+            stage = "Gemini görselleri denetliyor (${n + chunk.size}/${ids.size})…"; n += chunk.size
+            val res = optionalGemini("Görsel denetimi") { pr ->
+                val imgs = withContext(Dispatchers.IO) { chunk.mapNotNull { id -> scenes.firstOrNull { it.id == id }?.imagePath?.let { id to smallJpeg(it, 768) } } }
+                SceneAudit.parse(ai.look(pr, imgs, SceneAudit.PROMPT.trim()), chunk)
+            } ?: break
+            res.forEach { (id, issue) -> if (issue == null) update(id) { it.copy(checked = true) } else bad[id] = issue }
+        }
+        return bad
     }
 
     /** Video sağlayıcısı etkinse her sahnenin görselini kısa AI videoya çevirir; olmazsa sahne hareketli görsel kalır. */
@@ -314,10 +400,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** fal'a giden görseli küçültür (en fazla 1280 px, JPEG): istek hızlı gider, servis sınırına takılmaz. */
-    private fun smallJpeg(path: String): ByteArray {
+    /** Servise giden görseli küçültür (uzun kenar en az [side] px kalır, JPEG): istek hızlı gider, sınıra takılmaz. */
+    private fun smallJpeg(path: String, side: Int = 1280): ByteArray {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(path, o)
-        var k = 1; while (maxOf(o.outWidth, o.outHeight) / (k * 2) >= 1280) k *= 2
+        var k = 1; while (maxOf(o.outWidth, o.outHeight) / (k * 2) >= side) k *= 2
         val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = k }) ?: return File(path).readBytes()
         return java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 88, it); b.recycle() }.toByteArray()
     }
@@ -331,7 +417,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- sahne düzenleme ----------
     fun regenerate(id: Int) = launchWork {
         update(id) { it.copy(userPhoto = false) }
-        generateImages(listOf(id), retriesLeft = 0)
+        generateImages(listOf(id), retriesLeft = 0, audit = false) // kullanıcı sonucu kendisi görüyor
+        update(id) { it.copy(checked = true) }
     }
     fun editPrompt(id: Int, p: String) {
         if (job?.isActive == true) { notice = "Önce süren iş bitsin ya da durdur"; return }

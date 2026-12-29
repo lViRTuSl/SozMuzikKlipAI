@@ -7,7 +7,7 @@ import org.json.JSONObject
 data class Snapshot(
     val songName: String, val songTitle: String, val durationMs: Long, val lyricsText: String, val extraPrompt: String,
     val styleIdx: Int, val aspect: Aspect, val karaoke: Boolean, val bible: String, val engineInfo: String,
-    val lines: List<LyricLine>, val scenes: List<Scene>,
+    val lines: List<LyricLine>, val scenes: List<Scene>, val mood: SongMood? = null,
 )
 
 object ProjectJson {
@@ -15,6 +15,7 @@ object ProjectJson {
         .put("v", 1).put("songName", s.songName).put("songTitle", s.songTitle).put("durationMs", s.durationMs)
         .put("lyrics", s.lyricsText).put("extra", s.extraPrompt).put("style", s.styleIdx).put("aspect", s.aspect.name)
         .put("karaoke", s.karaoke).put("bible", s.bible).put("engine", s.engineInfo)
+        .apply { s.mood?.let { put("mood", it.toJson()) } }
         .put("lines", JSONArray().apply {
             s.lines.forEach { l ->
                 put(JSONObject().put("t", l.text).put("s", l.startMs).put("e", l.endMs)
@@ -25,7 +26,7 @@ object ProjectJson {
             s.scenes.forEach { c ->
                 put(JSONObject().put("id", c.id).put("s", c.startMs).put("e", c.endMs).put("lyrics", c.lyrics).put("prompt", c.prompt)
                     .put("motion", c.motion.name).put("img", c.imagePath ?: "").put("frames", c.framesDir ?: "").put("photo", c.userPhoto)
-                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: ""))
+                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: "").put("checked", c.checked))
             }
         }).toString()
 
@@ -46,10 +47,11 @@ object ProjectJson {
             var err = c.optString("err").ifBlank { null }
             if (st == SceneStatus.WORKING || st == SceneStatus.PENDING || (st == SceneStatus.DONE && img == null)) { st = SceneStatus.FAILED; err = "yarıda kaldı" }
             Scene(c.getInt("id"), c.getLong("s"), c.getLong("e"), c.optString("lyrics"), c.optString("prompt"), Motion.parse(c.optString("motion")),
-                img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err)
+                img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err, c.optBoolean("checked"))
         }
         return Snapshot(o.optString("songName"), o.optString("songTitle"), o.optLong("durationMs"), o.optString("lyrics"), o.optString("extra"),
             o.optInt("style"), runCatching { Aspect.valueOf(o.optString("aspect")) }.getOrDefault(Aspect.LANDSCAPE), o.optBoolean("karaoke", true),
-            o.optString("bible"), o.optString("engine"), lines, scenes)
+            o.optString("bible"), o.optString("engine"), lines, scenes,
+            o.optJSONObject("mood")?.let { SongMood.read(it, o.optLong("durationMs")) })
     }
 }

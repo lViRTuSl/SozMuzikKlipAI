@@ -5,6 +5,7 @@ import com.virtus.sozklip.data.LyricLine
 import com.virtus.sozklip.data.Lyrics
 import com.virtus.sozklip.data.Motion
 import com.virtus.sozklip.data.Scene
+import com.virtus.sozklip.data.SongMood
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -63,6 +64,25 @@ $numbered
         }
     }
 
+    // ---------- şarkıyı dinleme ----------
+    /** Şarkının duygusunu, temposunu ve bölümlerini sorar (sözlerin zamanlamasına karışmaz). */
+    fun listenPrompt(durationMs: Long, bpm: Float): String = """
+Listen to this song (length ${durationMs / 1000.0} s${if (bpm > 0) ", estimated ${bpm.toInt()} BPM, may be half or double" else ""}) as a music video director. Judge the MUSIC itself: melody, harmony, instruments, voice and dynamics, not only the words.
+Return ONLY JSON: {"summary":"...","tempo":"...","sections":[{"s":0.0,"e":12.5,"type":"intro","mood":"...","energy":3}]}
+- "summary": 2-3 English sentences: genre, overall emotion, the singer's tone, how the feeling develops from start to end.
+- "tempo": a few English words about speed and groove (e.g. "slow, swaying").
+- "sections": the whole song in order without gaps, 4-20 entries, start/end in seconds. "type" is one of intro, verse, pre-chorus, chorus, bridge, solo, instrumental, outro; mark every repetition of the chorus as chorus.
+- "mood": 2-6 English words for the feeling of that section. "energy": 1 (very quiet) to 10 (peak).
+Never quote or translate any lyrics.
+""".trimIndent()
+
+    /** Dinlemeden çıkanları sahne yazım isteğine ekler. */
+    private fun moodBlock(m: SongMood?): String = if (m == null) "" else """
+What was heard in the audio (this is how the music really feels; let it lead the emotion, light, weather, body language and movement):
+${m.summary}${if (m.tempo.isNotBlank()) " Tempo: ${m.tempo}." else ""}
+Each scene below carries its [section, energy 1-10, feeling]. Low energy: stillness, solitude, soft light, wide quiet landscapes. High energy: strong movement, wind, dramatic light, striking images. Give all chorus scenes one recurring place or visual motif that grows more intense each time. Fast tempo: dynamic poses and motion; slow tempo: calm, lingering moments.
+"""
+
     // ---------- sahne bölme (ritme oturtulmuş) ----------
     fun segment(lines: List<LyricLine>, durationMs: Long, beats: LongArray): List<Scene> {
         val b = sortedSetOf(0L, durationMs)
@@ -110,13 +130,13 @@ $numbered
 
     /** Uzun şarkılarda çıktı kesilmesin diye sahneleri 10'arlı parçalar halinde yazdırır; ilk parça hikâye kılavuzunu (bible) belirler. */
     suspend fun writeWithLlm(ask: suspend (String) -> String, title: String, style: String, extra: String,
-                             aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan {
+                             aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, mood: SongMood? = null): Plan {
         var bible = ""
         val out = ArrayList<Scene>()
         var firstErr: Exception? = null
         for (chunk in scenes.chunked(10)) {
             val part = try {
-                parsePlan(ask(planPrompt(title, style, extra, aspect, lines, chunk, bible)), chunk, style, extra)
+                parsePlan(ask(planPrompt(title, style, extra, aspect, lines, chunk, bible, mood)), chunk, style, extra)
             } catch (e: Exception) {
                 if (firstErr == null) firstErr = e
                 Plan(bible, chunk.map { it.copy(prompt = fallbackPrompt(it, style, extra)) })
@@ -128,9 +148,10 @@ $numbered
         return Plan(bible, out)
     }
 
-    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = ""): String {
+    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = "", mood: SongMood? = null): String {
         val sceneList = scenes.joinToString("\n") {
-            "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s: ${it.lyrics.ifEmpty { "(instrumental)" }}"
+            val m = mood?.at(it.startMs, it.endMs)?.let { s -> " [${s.type}, energy ${s.energy}, ${s.mood}]" }.orEmpty()
+            "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s$m: ${it.lyrics.ifEmpty { "(instrumental)" }}"
         }
         val prompt = """
 $DIRECTOR_RULES
@@ -138,7 +159,7 @@ Song title: "$title"
 Visual style: $style
 Frame: ${aspect.composition}
 ${if (extra.isNotBlank()) "User's extra request (MUST be respected): $extra" else ""}
-
+${moodBlock(mood)}
 Full lyrics with timing (may be Turkish or any language):
 ${timedLyrics(lines)}
 

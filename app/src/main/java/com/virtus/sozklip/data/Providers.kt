@@ -61,6 +61,8 @@ object Providers {
             "fal anahtarı kullanılır (Görsel > fal.ai). Model alanına fal sayfasındaki görselden videoya modelin adını yaz, ör. fal-ai/wan/v2.2-5b/image-to-video. Her sahnenin görseli kısa bir videoya dönüştürülür.",
             "fal-ai/wan/v2.2-5b/image-to-video", keyFrom = "fal"),
     )
+    /** Ücretsiz görsel servisleri: denetim, kusurlu sahneyi yalnız bunlarla kendiliğinden yeniler. */
+    val freeImages = setOf("cloudflare", "pollinations")
     fun byId(id: String) = all.first { it.id == id }
     /** Karaoke zamanlaması (Groq Whisper): Groq anahtarını kullanır ama sayacı/kota işareti ayrıdır, metin yazımını engellemez. */
     val whisper: Provider get() = byId("groq").copy(id = "groq_whisper", name = "Groq Whisper", keyFrom = "groq")

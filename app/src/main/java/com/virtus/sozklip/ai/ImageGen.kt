@@ -3,6 +3,8 @@ package com.virtus.sozklip.ai
 import android.graphics.BitmapFactory
 import com.virtus.sozklip.data.Kind
 import com.virtus.sozklip.data.Prefs
+import com.virtus.sozklip.data.Provider
+import com.virtus.sozklip.data.Providers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -11,7 +13,8 @@ import java.io.IOException
 
 class ProviderDown(msg: String) : Exception(msg)
 
-/** Etkin görsel sağlayıcılarını Ayarlar'daki sırayla dener; kota/anahtar sorunu olanı o tur için atlar. */
+/** Etkin görsel sağlayıcılarını Ayarlar'daki sırayla dener; kota/anahtar sorunu olanı o tur için atlar.
+ *  freeOnly: denetimin kendiliğinden yenilemesi ücretli servise para harcatmasın. */
 class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val notify: (String) -> Unit) {
     private val off = HashSet<String>()
     private val gate = Mutex()
@@ -19,16 +22,17 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
 
     fun reset() = off.clear()
 
-    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File): String = gate.withLock {
-        var list = prefs.active(Kind.IMAGE).filter { it.id !in off }
+    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, freeOnly: Boolean = false): String = gate.withLock {
+        fun ok(pr: Provider) = pr.id !in off && (!freeOnly || pr.id in Providers.freeImages)
+        var list = prefs.active(Kind.IMAGE).filter { ok(it) }
         // hepsi dakikalık sınırdaysa en yakın açılışı bekle (en fazla ~5 dk)
         var waited = 0L
         while (list.isEmpty() && waited < 300_000) {
-            val next = prefs.coolingDown(Kind.IMAGE).filter { it.id !in off }.minOfOrNull { prefs.exhaustedUntil(it) } ?: break
+            val next = prefs.coolingDown(Kind.IMAGE).filter { ok(it) }.minOfOrNull { prefs.exhaustedUntil(it) } ?: break
             val ms = (next - System.currentTimeMillis()).coerceIn(1_000, 300_000)
             notify("Görsel servisleri kısa süreli sınırda; ${ms / 1000} sn bekleniyor")
             delay(ms + 500); waited += ms
-            list = prefs.active(Kind.IMAGE).filter { it.id !in off }
+            list = prefs.active(Kind.IMAGE).filter { ok(it) }
         }
         if (list.isEmpty()) throw ProviderDown("Ayarlar'da çalışan görsel servisi kalmadı")
         val errors = mutableListOf<String>()
@@ -63,7 +67,7 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
             }
             failed = "${pr.name} çalışmadı (${errors.lastOrNull()?.substringAfter(": ")?.take(70) ?: "hata"})"
         }
-        if (prefs.active(Kind.IMAGE).none { it.id !in off } && prefs.coolingDown(Kind.IMAGE).none { it.id !in off })
+        if (prefs.active(Kind.IMAGE).none { ok(it) } && prefs.coolingDown(Kind.IMAGE).none { ok(it) })
             throw ProviderDown("Görsel servisleri çalışmadı: ${errors.distinct().takeLast(4).joinToString("; ")}")
         throw Exception(errors.lastOrNull() ?: "görsel üretilemedi")
     }

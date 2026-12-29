@@ -3,7 +3,9 @@ package com.virtus.sozklip
 import com.virtus.sozklip.ai.Limits
 import com.virtus.sozklip.ai.Planner
 import com.virtus.sozklip.ai.RetryPolicy
+import com.virtus.sozklip.ai.SceneAudit
 import com.virtus.sozklip.data.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -51,6 +53,31 @@ class CoreTest {
         val short = Planner.finalPrompt(sc.copy(prompt = "a man walking"), "short bible", "style", Aspect.LANDSCAPE)
         assertTrue(short.contains("short bible") && short.startsWith("a man walking"))
         assertFalse(Planner.finalPrompt(sc.copy(prompt = "she sings \"kalbim kırıldı\" softly"), "", "s", Aspect.SQUARE).contains("kalbim"))
+    }
+
+    // görsel denetimi: yanıt okunur, sorulmayan numara atılır, eksik sahne "bakılmadı" kalır
+    @Test fun auditParse() {
+        val r = SceneAudit.parse("```json\n[{\"i\":3,\"text\":true,\"head\":false},{\"i\":4,\"text\":false,\"head\":true},{\"i\":5,\"text\":false,\"head\":false},{\"i\":99,\"text\":true}]\n```", listOf(3, 4, 5, 6))
+        assertEquals(SceneAudit.Issue.TEXT, r[3]); assertEquals(SceneAudit.Issue.HEAD, r[4])
+        assertTrue(r.containsKey(5) && r[5] == null)
+        assertFalse(r.containsKey(6) || r.containsKey(99))
+        assertEquals(4, SceneAudit.budget(3)); assertEquals(16, SceneAudit.budget(32))
+        val sc = Scene(0, 0, 5000, "", prompt = SceneAudit.Issue.HEAD.hint + "a man on a hill")
+        assertTrue(Planner.finalPrompt(sc, "", "s", Aspect.LANDSCAPE).startsWith("Wide full-body view"))
+    }
+
+    // şarkı dinleme: bölümler sahnelere işlenir, proje kaydında saklanır; dinleme yoksa istek eskisi gibi kalır
+    @Test fun moodInPlan() {
+        val m = SongMood.read(JSONObject("""{"summary":"A sad ballad.","tempo":"slow","sections":[{"s":0,"e":10,"type":"Intro","mood":"lonely","energy":2},{"s":10,"e":999,"type":"chorus","mood":"bursting longing","energy":14},{"s":50,"e":40}]}"""), 60_000)!!
+        assertEquals(2, m.sections.size); assertEquals(60_000L, m.sections[1].endMs); assertEquals(10, m.sections[1].energy)
+        val scenes = listOf(Scene(0, 0, 6000, ""), Scene(1, 9000, 15000, "söz"))
+        val p = Planner.planPrompt("Ad", "stil", "", Aspect.LANDSCAPE, emptyList(), scenes, mood = m)
+        assertTrue(p.contains("A sad ballad.") && p.contains("#0 0.0-6.0s [intro, energy 2, lonely]: (instrumental)") && p.contains("#1 9.0-15.0s [chorus, energy 10, bursting longing]: söz"))
+        val plain = Planner.planPrompt("Ad", "stil", "", Aspect.LANDSCAPE, emptyList(), scenes)
+        assertTrue(plain.contains("#1 9.0-15.0s: söz") && !plain.contains("heard in the audio"))
+        assertNull(SongMood.read(JSONObject("{}"), 60_000))
+        val snap = Snapshot("a", "b", 60_000, "", "", 0, Aspect.LANDSCAPE, true, "", "", emptyList(), scenes, m.copy(songBytes = 42))
+        assertEquals(snap.mood, ProjectJson.read(ProjectJson.write(snap)).mood)
     }
 
     // 11) proje kaydı: geri okunur, yarıda kalan sahne yeniden denenebilir

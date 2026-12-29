@@ -14,9 +14,9 @@ class GeminiException(val code: Int, msg: String, val raw: String = msg) : Excep
 
 class GeminiCloud(private val key: String, private val http: OkHttpClient) {
 
-    suspend fun call(model: String, parts: JSONArray, json: Boolean = false, image: Boolean = false): JSONObject =
+    suspend fun call(model: String, parts: JSONArray, json: Boolean = false, image: Boolean = false, temperature: Double = 0.9): JSONObject =
         withContext(Dispatchers.IO) {
-            val cfg = JSONObject().put("temperature", 0.9).put("maxOutputTokens", 32768)
+            val cfg = JSONObject().put("temperature", temperature).put("maxOutputTokens", 32768)
             if (json) cfg.put("responseMimeType", "application/json")
             if (image) cfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
             val body = JSONObject()
@@ -41,9 +41,23 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
                 .put("data", Base64.encodeToString(audio, Base64.NO_WRAP)))
         )
         parts.put(JSONObject().put("text", prompt))
-        val resp = try { call(model, parts, json) } catch (e: GeminiException) {
+        return ask(model, parts, json)
+    }
+
+    /** Birden fazla görseli tek istekte sorar; her görselin önüne "Image #numara" etiketi konur. */
+    suspend fun look(model: String, prompt: String, images: List<Pair<Int, ByteArray>>): String {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        images.forEach { (id, jpg) ->
+            parts.put(JSONObject().put("text", "Image #$id"))
+            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(jpg, Base64.NO_WRAP))))
+        }
+        return ask(model, parts, json = true, temperature = 0.0)
+    }
+
+    private suspend fun ask(model: String, parts: JSONArray, json: Boolean, temperature: Double = 0.9): String {
+        val resp = try { call(model, parts, json, temperature = temperature) } catch (e: GeminiException) {
             // eski model adı kaldırıldıysa güncel Flash takma adıyla bir kez daha dene
-            if (e.code == 404 && model != "gemini-flash-latest") call("gemini-flash-latest", parts, json) else throw e
+            if (e.code == 404 && model != "gemini-flash-latest") call("gemini-flash-latest", parts, json, temperature = temperature) else throw e
         }
         return partsOf(resp).let { p -> (0 until p.length()).mapNotNull { p.getJSONObject(it).optString("text").ifEmpty { null } }.joinToString("") }
     }
