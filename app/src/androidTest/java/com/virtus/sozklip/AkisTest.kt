@@ -29,7 +29,8 @@ class AkisTest {
         Thread.sleep(900)
         inst.uiAutomation.takeScreenshot()?.let { b -> File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
-    private fun find(text: String, ms: Long = 8000): UiObject2 = dev.wait(Until.findObject(By.textContains(text)), ms) ?: throw AssertionError("ekranda yok: $text")
+    private fun find(text: String, ms: Long = 8000): UiObject2 = dev.wait(Until.findObject(By.textContains(text)), ms)
+        ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }
     private fun tap(text: String) { find(text).click(); Thread.sleep(500) }
     private fun waitUntil(ms: Long, ok: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { if (ok()) return true; Thread.sleep(300) }; return ok() }
     private fun ui(block: () -> Unit) = inst.runOnMainSync(block)
@@ -57,6 +58,8 @@ class AkisTest {
         fun open() { act = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity }
         open()
         var vm = ViewModelProvider(act)[AppViewModel::class.java]
+        // yavaş sanal cihazda sistemin "yanıt vermiyor" penceresi araya girebilir
+        waitUntil(60_000) { dev.findObject(By.res("android:id/aerr_wait"))?.click(); dev.hasObject(By.textContains("Şarkını seç")) }
         find("Şarkını seç"); shot("1-sarki-bos")
 
         ui { vm.pickSong(Uri.fromFile(song(48))) }
