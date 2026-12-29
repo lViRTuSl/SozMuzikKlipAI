@@ -42,7 +42,7 @@ fun SettingsScreen(vm: AppViewModel, onClose: () -> Unit) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Ücretsiz servisler", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Text("Önce Gemini'yi ekle. Biri çalışmazsa uygulama sıradakine kendisi geçer.", fontSize = 13.sp, color = Muted)
+            Text("Gemini ve Cloudflare başlamak için yeter. Biri çalışmazsa uygulama sıradakine kendisi geçer.", fontSize = 13.sp, color = Muted)
             free.forEach { ProviderCard(vm, it) }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { more = !more }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
