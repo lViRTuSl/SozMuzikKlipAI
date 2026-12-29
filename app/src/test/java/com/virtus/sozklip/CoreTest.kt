@@ -5,6 +5,8 @@ import com.virtus.sozklip.ai.Planner
 import com.virtus.sozklip.ai.RetryPolicy
 import com.virtus.sozklip.ai.SceneAudit
 import com.virtus.sozklip.data.*
+import com.virtus.sozklip.update.Release
+import com.virtus.sozklip.update.Updater
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -94,5 +96,20 @@ class CoreTest {
         assertEquals(snap.scenes[0], back.scenes[0])
         assertEquals(SceneStatus.FAILED, back.scenes[1].status)
         assertEquals("yarıda kaldı", back.scenes[1].error)
+    }
+
+    // Kendini güncelleme: sürüm karşılaştırma ve GitHub cevabı
+    @Test fun updateVersions() {
+        assertTrue(Updater.isNewer("0.10.0", "0.9.1"))
+        assertTrue(Updater.isNewer("1.0", "0.9.9"))
+        assertFalse(Updater.isNewer("0.9.1", "0.9.1"))
+        assertFalse(Updater.isNewer("0.9.0", "0.9.1"))
+        assertFalse(Updater.isNewer("", "0.9.1"))
+        val json = """{"tag_name":"v0.9.2","assets":[{"name":"not.txt","browser_download_url":"x"},{"name":"SozMuzikKlipAI-0.9.2.apk","browser_download_url":"https://e/a.apk","digest":"sha256:AB12"}]}"""
+        assertEquals(Release("0.9.2", "https://e/a.apk", "ab12"), Updater.parse(json))
+        assertNull(Updater.parse("""{"tag_name":"v0.9.2","assets":[]}"""))
+        assertEquals("https://github.com/${Updater.REPO}/releases/download/v0.9.2/SozMuzikKlipAI-0.9.2.apk",
+            Updater.fromPage("https://github.com/lViRTuSl/SozMuzikKlipAI/releases/tag/v0.9.2")!!.apkUrl)
+        assertNull(Updater.fromPage("https://github.com/lViRTuSl/SozMuzikKlipAI/releases"))
     }
 }

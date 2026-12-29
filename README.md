@@ -5,4 +5,6 @@ Akış: ses analizi (süre + ritim) → söz zamanlama (LRC / Whisper / Gemini s
 
 APK: GitHub Actions → "APK" iş akışı → SozKlip-apk.
 
+Güncelleme: uygulama öne gelince (en çok 6 saatte bir) GitHub sürümlerine bakar, yeni APK'yı indirir ve Android'in kurulum ekranını açar. Depo özel yapılırsa bu çalışmaz.
+
 İmza: her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı eski anahtarı, 13 ve üstü yeni anahtarı görür. Anahtarlar depoda değil, GitHub Actions gizli değeri `IMZA_PAKETI` içindedir. Sürümü yalnız Actions yayınlar; tek anahtarla imzalı APK yayınlanırsa Android 13+ cihazlar bir daha güncellenemez.

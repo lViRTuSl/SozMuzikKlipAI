@@ -33,6 +33,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
     val ai = CloudAi(http, prefs)
     var quotaTick by mutableStateOf(0)
+    val updater = com.virtus.sozklip.update.Updater(app, http)
+    fun checkUpdate(manual: Boolean = false) = viewModelScope.launch { updater.check(manual) }
 
     /** Ana ekrandaki servis listesi için: kalan hak / anahtar durumu sorgusu. */
     fun checkQuotas() = viewModelScope.launch {
@@ -77,12 +79,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val gemini get() = Providers.byId("gemini")
     /** Zamanlama (sesi dinleme) yalnız Gemini ile yapılabilir. */
     var canResume by mutableStateOf(false)
+    private var opened: List<Any> = emptyList()
 
     init {
         viewModelScope.launch { snapshotFlow { busy }.collect { if (it) WorkService.start(ctx, stage.ifBlank { "Klip hazırlanıyor…" }) else WorkService.stop(ctx) } }
         viewModelScope.launch { snapshotFlow { stage to (progress * 100).toInt() }.collect { (t, p) -> if (busy && t.isNotBlank()) WorkService.update(ctx, t, p) } }
         restore()
+        opened = inputs()
     }
+
+    /** Açılıştan beri ana ekranda bir şey yazılmadı/seçilmedi mi (kurulum ekranı yarım işin üstüne açılmasın). */
+    fun untouched() = screen == Screen.HOME && inputs() == opened
+    private fun inputs(): List<Any> = listOf(songName, songTitle, lyricsText, extraPrompt)
 
     // ---------- proje kaydı (uygulama kapansa da kaldığı yerden devam) ----------
 

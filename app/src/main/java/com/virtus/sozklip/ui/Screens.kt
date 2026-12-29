@@ -121,6 +121,7 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
             }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
         }
+        UpdateCard(vm)
         if (vm.canResume && !vm.busy) {
             OutlinedButton({ vm.resume() }, Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.History, null); Spacer(Modifier.width(8.dp))
@@ -308,6 +309,8 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                     Text(kind.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Accent)
                     com.virtus.sozklip.data.Providers.all.filter { it.kind == kind }.forEach { ProviderCard(vm, it) }
                 }
+                HorizontalDivider()
+                UpdateRow(vm)
             }
         },
         confirmButton = { TextButton(onClose) { Text("Tamam") } })
