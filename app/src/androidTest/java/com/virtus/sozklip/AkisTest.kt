@@ -1,8 +1,11 @@
 package com.virtus.sozklip
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.*
+import android.media.ExifInterface
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -53,6 +56,17 @@ class AkisTest {
         return File(app.filesDir, "ornek_$i.jpg").apply { outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) } }.path
     }
 
+    private fun tapExact(text: String) { (dev.wait(Until.findObject(By.text(text)), 8000) ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }).click(); Thread.sleep(500) }
+    /** Telefonun görünen Download/SozMuzikKlipAI klasöründeki dosyalar. */
+    private fun visible(): List<String> = app.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+        "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?", arrayOf("Download/SozMuzikKlipAI/%"), null)!!.use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+    private fun jpgs() = visible().count { it.endsWith(".jpg") }
+    private fun toGallery(name: String, f: File) {
+        val r = app.contentResolver
+        val u = r.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply { put(MediaStore.Images.Media.DISPLAY_NAME, name); put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg") })!!
+        r.openOutputStream(u)!!.use { it.write(f.readBytes()) }
+    }
+
     @Test fun akis() {
         lateinit var act: MainActivity
         fun open() { act = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity }
@@ -83,9 +97,45 @@ class AkisTest {
         Thread.sleep(500)
         ui { vm.scenes = vm.scenes.map { if (it.imagePath != null && it.status == SceneStatus.DONE) it else it.copy(imagePath = picture(it.id), status = SceneStatus.DONE, error = null) } }
         find("sahne hazır"); shot("5-sahneler")
-        tap("Gece iner"); find("Yeniden çiz"); shot("6-sahne-duzenle")
-        tap("Tarifi değiştir"); find("Bu tarifle çiz"); dev.pressBack(); Thread.sleep(600)
+        assertEquals("onaysız görsel klasöre yazılmış: ${visible()}", 0, visible().size)
+
+        // tam ekran inceleme, yakınlaştırma, tarif
+        tap("Gece iner"); find("Yeniden çiz"); shot("6-tam-ekran")
+        fun doubleTap() { val c = dev.findObject(By.desc("Sahne görseli")).visibleCenter; dev.executeShellCommand("input tap ${c.x - 150} ${c.y - 60} & input tap ${c.x - 150} ${c.y - 60}"); Thread.sleep(600) }
+        doubleTap(); shot("6b-yakin"); doubleTap()
+        if (!dev.hasObject(By.text("Tarif"))) { dev.pressBack(); Thread.sleep(600) }
+        tapExact("Tarif"); find("Bu tarifle çiz"); dev.pressBack(); Thread.sleep(600)
         if (dev.hasObject(By.textContains("Bu tarifle"))) { dev.pressBack(); Thread.sleep(600) }
+
+        // değiştir: galeri ve dosya yöneticisi gerçekten açılıp seçiliyor mu
+        toGallery("secilecek.jpg", File(picture(5)))
+        val id = vm.scenes.first { it.lyrics.contains("Gece iner") }.id
+        fun img() = vm.scenes.first { it.id == id }.imagePath
+        tapExact("Değiştir"); find("Dosyalardan seç"); shot("6c-degistir")
+        var before = img(); tap("Galeriden seç"); Thread.sleep(4000); shot("6d-galeri")
+        (dev.findObject(By.descContains("Photo taken")) ?: dev.findObject(By.res(java.util.regex.Pattern.compile(".*icon_thumbnail"))))?.click()
+        println("AKIS galeriden secildi: " + waitUntil(8000) { img() != before && !vm.busy })
+        while (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1000) }
+        before = img(); tapExact("Değiştir"); tap("Dosyalardan seç"); Thread.sleep(4000); shot("6e-dosyalar")
+        dev.findObject(By.textContains("secilecek"))?.click()
+        println("AKIS dosyadan secildi: " + waitUntil(8000) { img() != before && !vm.busy })
+        while (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1000) }
+        // yan çekilmiş telefon fotoğrafı dik gelmeli
+        val side = File(app.filesDir, "yan.jpg").apply { writeBytes(File(picture(6)).readBytes()) }
+        ExifInterface(side.path).apply { setAttribute(ExifInterface.TAG_ORIENTATION, "6"); saveAttributes() }
+        before = img(); ui { vm.setPhoto(id, Uri.fromFile(side)) }; assertTrue(waitUntil(8000) { img() != before && !vm.busy })
+        BitmapFactory.decodeFile(img()).let { assertTrue("yön yanlış ${it.width}x${it.height}", it.height > it.width) }
+        // bozuk dosyada eski görsel kalır
+        before = img(); ui { vm.setPhoto(id, Uri.fromFile(File(app.filesDir, "bozuk.jpg").apply { writeText("x") })) }
+        assertTrue(waitUntil(8000) { vm.error != null }); assertEquals(before, img()); ui { vm.error = null }; Thread.sleep(500)
+        ui { vm.setPhoto(id, Uri.fromFile(File(picture(7)))) }; assertTrue(waitUntil(8000) { img() != before && !vm.busy }); shot("6f-degisti")
+        assertEquals(0, visible().size)
+
+        // onay: önce tek sahne, sonra hepsi
+        tapExact("Onayla"); assertTrue("tek onay: ${visible()}", waitUntil(8000) { jpgs() == 1 })
+        dev.findObject(By.desc("Kapat")).click(); find("Kalanları onayla"); shot("6g-biri-onayli")
+        tap("Kalanları onayla"); assertTrue("hepsi: ${visible()}", waitUntil(15_000) { jpgs() == vm.scenes.size }); assertTrue("sahneler.txt" in visible())
+        find("Videoyu oluştur"); shot("6h-hepsi-onayli")
 
         tap("Videoyu oluştur"); assertTrue(waitUntil(5_000) { vm.screen == Screen.EXPORT }); Thread.sleep(2500); shot("7-video-hazirlaniyor")
         waitUntil(420_000) { !vm.busy }
@@ -103,6 +153,9 @@ class AkisTest {
 
         dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); shot("10-ayarlar")
         tap("Google Gemini"); find("Yapıştır"); shot("11-ayarlar-anahtar")
-        dev.pressBack(); find("Eksik sahneleri tamamla")
+        dev.pressBack(); find("Videoyu oluştur") // onaylar projeyle birlikte saklandı
+        ui { vm.setPhoto(id, Uri.fromFile(File(picture(2)))) }
+        assertTrue("onayı düşen görsel klasörde kaldı: ${visible()}", waitUntil(8000) { !vm.busy && jpgs() == n - 1 }); find("Kalanları onayla (1)")
+        println("AKIS bitti")
     }
 }

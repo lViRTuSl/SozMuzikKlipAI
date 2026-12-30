@@ -96,6 +96,12 @@ class CoreTest {
         assertEquals(snap.scenes[0], back.scenes[0])
         assertEquals(SceneStatus.FAILED, back.scenes[1].status)
         assertEquals("yarıda kaldı", back.scenes[1].error)
+        // onay saklanır; 0.10.0 ve öncesinin kaydında onay alanı yoktur, hazır görseller onaylı sayılır
+        assertFalse(back.scenes[0].approved)
+        val ok = snap.copy(scenes = snap.scenes.map { it.copy(approved = it.id == 0) })
+        assertTrue(ProjectJson.read(ProjectJson.write(ok)).scenes[0].approved)
+        val old = ProjectJson.read(ProjectJson.write(snap).replace(Regex(",?\"ok\":(true|false)"), "").replace("{,", "{"))
+        assertTrue(old.scenes[0].approved); assertFalse(old.scenes[1].approved)
     }
 
     // Kendini güncelleme: sürüm karşılaştırma ve GitHub cevabı

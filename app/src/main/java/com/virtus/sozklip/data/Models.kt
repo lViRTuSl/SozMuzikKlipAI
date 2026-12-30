@@ -26,6 +26,8 @@ data class Scene(
     val error: String? = null,
     /** Görsel denetiminden geçti (ya da kullanıcı kendisi yeniledi): bir daha bakılmaz. */
     val checked: Boolean = false,
+    /** Kullanıcı görseli onayladı: yalnız onaylı görseller telefonun görünen klasörüne yazılır; görsel değişince onay düşer. */
+    val approved: Boolean = false,
 )
 
 enum class Aspect(val w: Int, val h: Int, val label: String, val composition: String) {

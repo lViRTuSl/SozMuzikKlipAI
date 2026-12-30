@@ -44,7 +44,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         quotaTick++
     }
     fun toggle(pr: Provider, on: Boolean) { prefs.setOn(pr, on); if (on) prefs.clearExhausted(pr); quotaTick++ }
-    private fun saveToProject(name: String, bytes: ByteArray, mime: String) = ProjectStore.save(ctx, songTitle, name, bytes, mime)
+    /** Görünen klasöre yazma ve silme sırayla yapılır. */
+    private val disk = Dispatchers.IO.limitedParallelism(1)
     private val images = ImageGen(ai, prefs) { notice = it }
     private val work = File(app.filesDir, "work").apply { mkdirs() }
     private val projectFile get() = File(work, "project.json")
@@ -155,7 +156,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun dropFiles(old: Scene) {
         old.imagePath?.let { p -> if (!old.userPhoto && p.startsWith(work.path)) File(p).delete() }
-        old.framesDir?.let { p -> if (p.startsWith(work.path)) File(p).deleteRecursively() }
+        old.framesDir?.let { p -> if (p.startsWith(work.path)) { File(p).deleteRecursively(); File("$p.mp4").delete() } }
+        if (old.approved) { // artık onaylı değil: klasördeki kopyası da kalkar
+            val title = songTitle
+            viewModelScope.launch(disk) { listOf("jpg", "mp4").forEach { ProjectStore.remove(ctx, title, fileName(old, it)) } }
+        }
     }
 
     /** Aynı anda tek iş: süren iş varken yenisi başlamaz, hepsi "Durdur" ile iptal edilir. */
@@ -334,15 +339,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
                 }
                 bible = plan.bible; sc = plan.scenes; scenes = sc; persist(); canResume = true
-                saveToProject("sahneler.txt", buildString {
-                    appendLine("$songTitle — ${STYLES[styleIdx].label}"); appendLine(engineInfo); appendLine("Hikâye: $bible")
-                    mood?.let { m ->
-                        appendLine("Müzik: ${m.summary} (${m.tempo})")
-                        m.sections.forEach { appendLine("  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)} ${it.type}, enerji ${it.energy}/10, ${it.mood}") }
-                    }
-                    appendLine()
-                    sc.forEach { appendLine("Sahne ${it.id + 1}  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)}\nSöz: ${it.lyrics}\nİstem: ${it.prompt}\n") }
-                }.toByteArray(), "text/plain")
                 // 4) görseller
                 generateImages(sc.map { it.id })
             } catch (e: CancellationException) { throw e
@@ -380,13 +376,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val f = File(work, "scene_${s.id}_${System.currentTimeMillis()}.jpg")
         val src = images.generate(Planner.finalPrompt(s.copy(prompt = prompt), bible, style, aspect), aspect.w, aspect.h, seed, f, freeOnly)
         dropFiles(s)
-        update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false) }
-        saveToProject("sahne_%02d.jpg".format(s.id + 1), f.readBytes(), "image/jpeg")
+        update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false, approved = false) }
     }
 
     /** Gemini görsellere bakar; yazı çıkan ya da başı kesilen sahneler sınırlı sayıda yeniden üretilir. Gemini yoksa atlanır. */
     private suspend fun auditImages() {
-        val ids = scenes.filter { it.imagePath != null && it.status == SceneStatus.DONE && !it.userPhoto && !it.checked }.map { it.id }
+        val ids = scenes.filter { it.imagePath != null && it.status == SceneStatus.DONE && !it.userPhoto && !it.checked && !it.approved }.map { it.id }
         if (ids.isEmpty() || !prefs.usable(gemini)) return
         val bad = LinkedHashMap(lookAt(ids))
         var budget = SceneAudit.budget(ids.size); var renewed = 0
@@ -442,9 +437,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val mp4 = ai.video(pr, withContext(Dispatchers.IO) { smallJpeg(img) }, Planner.finalPrompt(s, bible, style, aspect), ratio) {
                     stage = "Sahne $n/${ids.size} videosu (${pr.name}): $it"
                 }
-                saveToProject("sahne_%02d.mp4".format(id + 1), mp4, "video/mp4")
                 val dir = withContext(Dispatchers.Default) { VideoFrames.extract(mp4, File(work, "frames_${id}_${System.currentTimeMillis()}"), aspect.w) }
-                update(id) { it.copy(framesDir = dir.path, source = "${it.source} + ${pr.name}") }
+                withContext(Dispatchers.IO) { File(dir.path + ".mp4").writeBytes(mp4) } // onaylanınca klasöre kopyalanır
+                update(id) { it.copy(framesDir = dir.path, approved = false, source = "${it.source} + ${pr.name}") }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 fails++; update(id) { it.copy(error = "video: ${e.message?.take(80)}") }
@@ -479,9 +474,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setPhoto(id: Int, uri: Uri) = launchWork {
         val f = File(work, "photo_${id}_${System.currentTimeMillis()}.jpg")
-        withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }
+        try { withContext(Dispatchers.IO) { PhotoImport.toJpeg(ctx, uri, f) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            f.delete(); throw Exception("Bu görsel açılamadı, başka bir görsel seç.") // eski görsel yerinde kalır
+        }
         scenes.firstOrNull { it.id == id }?.let { dropFiles(it) }
-        update(id) { it.copy(imagePath = f.path, framesDir = null, userPhoto = true, status = SceneStatus.DONE, source = "Fotoğrafın", error = null) }
+        update(id) { it.copy(imagePath = f.path, framesDir = null, userPhoto = true, status = SceneStatus.DONE, source = "Senin görselin", error = null, approved = false) }
+    }
+
+    // ---------- onay: yalnız onaylanan görseller telefonun görünen klasörüne yazılır ----------
+    private fun fileName(s: Scene, ext: String) = "sahne_%02d.%s".format(s.id + 1, ext)
+    val folderLabel get() = "Download/SozMuzikKlipAI/${ProjectStore.folder(songTitle)}"
+    fun approve(id: Int) = approve(listOf(id))
+    fun approveAll() = approve(scenes.map { it.id })
+    private fun approve(ids: List<Int>) {
+        if (busy || running) { notice = "Önce süren iş bitsin ya da durdur"; return }
+        val list = scenes.filter { it.id in ids && it.imagePath != null && !it.approved }
+        if (list.isEmpty()) return
+        val chosen = list.map { it.id }
+        scenes = scenes.map { if (it.id in chosen) it.copy(approved = true, checked = true, error = null, status = SceneStatus.DONE) else it }
+        persist()
+        val title = songTitle; val notes = sceneNotes()
+        viewModelScope.launch {
+            val lost = withContext(disk) {
+                ProjectStore.save(ctx, title, "sahneler.txt", notes.toByteArray(), "text/plain")
+                list.count { s ->
+                    val clip = s.framesDir?.let { File("$it.mp4") }?.takeIf { it.exists() }
+                    val img = runCatching { File(s.imagePath!!).readBytes() }.getOrNull()
+                    if (clip != null) ProjectStore.save(ctx, title, fileName(s, "mp4"), clip.readBytes(), "video/mp4")
+                    img == null || ProjectStore.save(ctx, title, fileName(s, "jpg"), img, "image/jpeg").isFailure
+                }
+            }
+            notice = if (lost > 0) "$lost görsel telefondaki klasöre yazılamadı; video yine de oluşturulabilir" else null
+        }
+    }
+
+    private fun sceneNotes() = buildString {
+        appendLine("$songTitle — ${STYLES[styleIdx].label}"); appendLine(engineInfo); appendLine("Hikâye: $bible")
+        mood?.let { m ->
+            appendLine("Müzik: ${m.summary} (${m.tempo})")
+            m.sections.forEach { appendLine("  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)} ${it.type}, enerji ${it.energy}/10, ${it.mood}") }
+        }
+        appendLine()
+        scenes.forEach { appendLine("Sahne ${it.id + 1}  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)}\nSöz: ${it.lyrics}\nİstem: ${it.prompt}\n") }
     }
     fun deleteScene(id: Int) {
         if (job?.isActive == true) { notice = "Önce süren iş bitsin ya da durdur"; return }
@@ -496,6 +530,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun render() {
         val an = analysis ?: return
         if (scenes.any { it.imagePath == null }) { error = "Görseli olmayan sahneler var, yenile ya da fotoğraf ekle"; return }
+        if (scenes.any { !it.approved }) { error = "Önce sahnelerdeki görselleri onayla"; screen = Screen.SCENES; return }
         job?.cancel()
         job = viewModelScope.launch {
             screen = Screen.EXPORT; busy = true; error = null; progress = 0f; outputUri = null; social = null

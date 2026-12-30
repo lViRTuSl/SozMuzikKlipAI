@@ -26,7 +26,7 @@ object ProjectJson {
             s.scenes.forEach { c ->
                 put(JSONObject().put("id", c.id).put("s", c.startMs).put("e", c.endMs).put("lyrics", c.lyrics).put("prompt", c.prompt)
                     .put("motion", c.motion.name).put("img", c.imagePath ?: "").put("frames", c.framesDir ?: "").put("photo", c.userPhoto)
-                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: "").put("checked", c.checked))
+                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: "").put("checked", c.checked).put("ok", c.approved))
             }
         }).toString()
 
@@ -47,7 +47,9 @@ object ProjectJson {
             var err = c.optString("err").ifBlank { null }
             if (st == SceneStatus.WORKING || st == SceneStatus.PENDING || (st == SceneStatus.DONE && img == null)) { st = SceneStatus.FAILED; err = "yarıda kaldı" }
             Scene(c.getInt("id"), c.getLong("s"), c.getLong("e"), c.optString("lyrics"), c.optString("prompt"), Motion.parse(c.optString("motion")),
-                img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err, c.optBoolean("checked"))
+                img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err, c.optBoolean("checked"),
+                // 0.10.0 ve öncesinin kaydında onay yok: o görseller zaten klasöre yazılmıştı, onaylı sayılır
+                approved = img != null && c.optBoolean("ok", st == SceneStatus.DONE))
         }
         return Snapshot(o.optString("songName"), o.optString("songTitle"), o.optLong("durationMs"), o.optString("lyrics"), o.optString("extra"),
             o.optInt("style"), runCatching { Aspect.valueOf(o.optString("aspect")) }.getOrDefault(Aspect.LANDSCAPE), o.optBoolean("karaoke", true),

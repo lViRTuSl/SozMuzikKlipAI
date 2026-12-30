@@ -7,7 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 
-/** Üretilen sahneleri parça parça telefonun Download/SozMuzikKlipAI/<proje> klasörüne kaydeder. */
+/** Onaylanan sahneleri telefonun Download/SozMuzikKlipAI/<proje> klasörüne kaydeder. */
 object ProjectStore {
     fun folder(project: String) = project.trim().ifBlank { "Klip" }.replace(Regex("[\\\\/:*?\"<>|]+"), "_").take(60)
 
@@ -29,13 +29,21 @@ object ProjectStore {
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + dir)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return@runCatching
-            r.openOutputStream(uri)?.use { it.write(bytes) }
+            val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: throw java.io.IOException("klasöre yazılamadı")
+            r.openOutputStream(uri)!!.use { it.write(bytes) }
             r.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         } else {
             @Suppress("DEPRECATION")
             val f = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "$dir/$name")
             f.parentFile?.mkdirs(); f.writeBytes(bytes)
         }
+    }
+
+    /** Onayı düşen (değiştirilen ya da silinen) sahnenin dosyasını klasörden kaldırır. */
+    fun remove(ctx: Context, project: String, name: String) = runCatching {
+        val dir = Environment.DIRECTORY_DOWNLOADS + "/SozMuzikKlipAI/" + folder(project) + "/"
+        if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH}=?", arrayOf(name, dir))
+        else @Suppress("DEPRECATION") File(Environment.getExternalStorageDirectory(), dir + name).delete()
     }
 }
