@@ -6,7 +6,7 @@ permissions:
   contents: write
 jobs:
   ekran:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
