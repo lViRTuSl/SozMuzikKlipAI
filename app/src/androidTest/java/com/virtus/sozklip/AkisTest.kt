@@ -101,7 +101,7 @@ class AkisTest {
 
         // tam ekran inceleme, yakınlaştırma, tarif
         tap("Gece iner"); find("Yeniden çiz"); shot("6-tam-ekran")
-        fun doubleTap() { val c = dev.findObject(By.desc("Sahne görseli")).visibleCenter; dev.executeShellCommand("input tap ${c.x - 150} ${c.y - 60} & input tap ${c.x - 150} ${c.y - 60}"); Thread.sleep(600) }
+        fun doubleTap() { val c = dev.findObject(By.desc("Sahne görseli")).visibleCenter; dev.click(c.x - 150, c.y - 60); dev.click(c.x - 150, c.y - 60); Thread.sleep(600) }
         doubleTap(); shot("6b-yakin"); doubleTap()
         if (!dev.hasObject(By.text("Tarif"))) { dev.pressBack(); Thread.sleep(600) }
         tapExact("Tarif"); find("Bu tarifle çiz"); dev.pressBack(); Thread.sleep(600)
@@ -115,11 +115,11 @@ class AkisTest {
         var before = img(); tap("Galeriden seç"); Thread.sleep(4000); shot("6d-galeri")
         (dev.findObject(By.descContains("Photo taken")) ?: dev.findObject(By.res(java.util.regex.Pattern.compile(".*icon_thumbnail"))))?.click()
         println("AKIS galeriden secildi: " + waitUntil(8000) { img() != before && !vm.busy })
-        while (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1000) }
+        repeat(3) { if (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1200) } }
         before = img(); tapExact("Değiştir"); tap("Dosyalardan seç"); Thread.sleep(4000); shot("6e-dosyalar")
         dev.findObject(By.textContains("secilecek"))?.click()
         println("AKIS dosyadan secildi: " + waitUntil(8000) { img() != before && !vm.busy })
-        while (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1000) }
+        repeat(3) { if (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1200) } }
         // yan çekilmiş telefon fotoğrafı dik gelmeli
         val side = File(app.filesDir, "yan.jpg").apply { writeBytes(File(picture(6)).readBytes()) }
         ExifInterface(side.path).apply { setAttribute(ExifInterface.TAG_ORIENTATION, "6"); saveAttributes() }
