@@ -15,7 +15,7 @@ Kapsam zamanla değişti:
 
 ## 2. Şu anki durum
 
-- `main` = yayındaki 0.10.0. Yayınlanmamış iş yok. `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
+- `main` = yayındaki 0.10.0. **0.11.0 (`versionCode` 36) `claude/sahne-onay` dalında yazıldı, henüz derlenmedi ve denenmedi; deneme ve sahibinin yayın onayı bekleniyor** (sahne görselini inceleme, değiştirme, onaylama). Öteki `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
 - 0.10.0 uygulamanın kendini güncellediği ilk sürümdür; bundan sonraki sürümler uygulamadan iner.
 - 0.9.0 ve 0.10.0 sanal cihazda denendi; **gerçek telefonda ve gerçek servis anahtarlarıyla denemesinin sonucu bu belgeye ulaşmadı.**
 
@@ -29,8 +29,9 @@ Ekranlar: başlangıç (Son projeye dön / Yeni klip) → **Şarkı → Tarz →
 4. **Sahnelere bölme ve istem yazma** (`ai/Planner`): ritme oturan sahneler, onarlı parçalar hâlinde istem; kesik JSON kurtarılır; son istem en çok 1500 karakter.
 5. **Görsel** (`ai/ImageGen`, `ai/CloudAi`): sıradaki etkin servis.
 6. **Görsel denetimi** (`ai/SceneAudit`): Gemini 10 görsele tek istekte bakar; yazı ya da kesik baş varsa yeniden üretilir. En çok 2 tur, toplam en çok max(4, görsel/2), yalnız ücretsiz servislerle. Kullanıcı fotoğrafı ve elle yenilenen sahne denetlenmez.
-7. **İsteğe bağlı AI video:** fal.ai (ücretli) ile her görsel kısa videoya çevrilir.
-8. **Kurgu** (`render/VideoRenderer`): Ken Burns, geçiş, ritim nabzı, karaoke; galeriye `Movies/SozMuzikKlipAI`, sahneler `Download/SozMuzikKlipAI/<başlık>/`.
+7. **İnceleme ve onay** (`ui/SceneViewer`, 0.11.0): görsele dokununca tam ekran açılır (kaydırma, yakınlaştırma, Onayla, Değiştir, Yeniden çiz, Tarif, Sil). "Değiştir" galeriden ya da dosya yöneticisinden seçtirir; `data/PhotoImport` seçileni doğru yönde, en çok 2560 piksellik JPG yapar. Üretilen her görsel onaysız başlar (`Scene.approved`) ve yalnız uygulamanın özel alanında durur. Onaylanınca `Download/SozMuzikKlipAI/<başlık>/` altına `sahne_NN.jpg`, varsa `sahne_NN.mp4` ve `sahneler.txt` yazılır. Görsel değişir ya da sahne silinirse onay düşer, klasördeki kopyası kaldırılır. Video ancak bütün sahneler onaylıyken oluşturulur. 0.10.0 ve öncesinin projelerinde kayıtta onay alanı yoktur; hazır görseller onaylı sayılır (zaten klasördeydiler).
+8. **İsteğe bağlı AI video:** fal.ai (ücretli) ile her görsel kısa videoya çevrilir.
+9. **Kurgu** (`render/VideoRenderer`): Ken Burns, geçiş, ritim nabzı, karaoke; galeriye `Movies/SozMuzikKlipAI`.
 
 `WorkService` işi ön plan servisi ve uyanık kalma kilidiyle sürdürür. Proje `work/project.json` ile saklanır (`data/ProjectJson`); yeni şarkı "Klibi hazırla"ya basılana dek `next.mp3`te bekler, eski proje bozulmaz.
 
@@ -51,9 +52,9 @@ Klip başına Gemini'ye yaklaşık 5-7 ek istek gider (3,5 dakikalık şarkı). 
 app/src/main/java/com/virtus/sozklip/
   AppViewModel.kt (akışın tamamı)  MainActivity.kt  WorkService.kt
   ai/      Planner, CloudAi, GeminiCloud, ImageGen, SceneAudit, WordAlign, Limits, SafeDns (DNS hatasında DoH)
-  data/    Providers, Prefs, Models (stiller, oranlar), Lyrics, SongMood, ProjectJson, ProjectStore, Gallery
+  data/    Providers, Prefs, Models (stiller, oranlar), Lyrics, SongMood, ProjectJson, ProjectStore (görünen klasör), PhotoImport, Gallery
   render/  AudioTools, VideoFrames, VideoRenderer
-  ui/      Screens, Settings, StyleArt, Theme, UpdateUi
+  ui/      Screens, SceneViewer (tam ekran sahne), Settings, StyleArt, Theme, UpdateUi
   update/  Updater (kendini güncelleme)
 app/src/test/ CoreTest       app/src/androidTest/ AkisTest (dört adımlı akış)
 app/imza/parmakizi.txt       beklenen imza parmak izleri (gizli değildir)
@@ -92,6 +93,7 @@ Her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı es
 - Tasarım sade ve kolay: gereksiz şey ekranda durmaz.
 - Her anahtar alanında resmi sayfayı açan düğme, adımlar, Yapıştır/Göster/Kaydet bulunur.
 - Aynı servise birden çok hesap açarak ücretsiz hakkı çoğaltma yolu yapılmaz; havuz farklı servisler arasındadır.
+- Onaylanmamış görsel galeride ve telefonun görünen klasörlerinde yer almaz; proje klasörü onaydan sonra oluşur (30 Aralık 2026).
 - Yayın her seferinde sorulur.
 
 ## 9. Bilinen sorunlar ve doğrulanmayanlar
@@ -113,6 +115,7 @@ Her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı es
 
 En yeni üstte. Her iş buraya tarihli olarak eklenir.
 
+- **2026-12-30 · 0.11.0 (dalda, yayınlanmadı)** İstek: sahne görseli büyük açılıp incelensin, beğenilmeyen galeriden ya da dosya yöneticisinden değiştirilsin, onaylanmayan görsel galeride görünmesin. Yapılan: 3. bölümdeki "İnceleme ve onay". Eski alt pencere kalktı, içindeki bütün işlemler tam ekrana taşındı. Denenmedi: GitHub 30 Aralık akşamı derleme makinesi vermedi, iş sırada kaldı. Birim testi ve `AkisTest` yeni akışa göre genişletildi. `.github/workflows/ekran.yml` geçicidir, birleştirmeden önce silinir.
 - **2026-12-30** Devir belgesi, `AGENTS.md` ve `CLAUDE.md` eklendi. Kod değişmedi, sürüm çıkmadı.
 - **2026-12-29 · 0.10.0** Dört adımlı sade arayüz ve uygulamanın kendini güncellemesi (0.9.1 olarak ayrı çıkmadı, birlikte yayınlandı).
 - **2026-12-29 · 0.9.0** Gemini ile görsel denetimi ve şarkıyı dinleyip duyguyu sahnelere katma. Neon stilinden tabela ifadesi çıkarıldı.
