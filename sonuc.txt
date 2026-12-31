@@ -1,0 +1,20 @@
+
+com.virtus.sozklip.AkisTest:.
+
+Time: 210.429
+
+OK (1 test)
+
+
+12-31 19:18:50.454   965   965 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-31 19:19:10.271  3446  3446 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-31 19:19:10.280  3446  3446 I AndroidRuntime: Using default boot image
+12-31 19:19:10.280  3446  3446 I AndroidRuntime: Leaving lock profiling enabled
+12-31 19:19:10.482  3446  3446 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+12-31 19:20:35.882  3500  4106 I System.out: AKIS gercek gorsel: 0/8 hata=Görsel servisleri çalışmadı: Pollinations (FLUX): HTTP 401: A valid API key is required. Get one at  or buy one with USDC (x402) at  From a t
+12-31 19:20:41.423  3500  4106 I System.out: AKIS yakinken dugmeler duruyor: true
+12-31 19:20:55.863  3500  4106 I System.out: AKIS galeriden secildi: true
+12-31 19:21:03.109  3500  4106 I System.out: AKIS dosyadan secildi: true
+12-31 19:22:34.043  3500  4106 I System.out: AKIS video: content://media/external/video/media/1000000031 hata=null
+12-31 19:22:47.015  3500  4106 I System.out: AKIS bitti
+12-31 19:22:48.791  3446  3446 I AndroidRuntime: VM exiting with result code 0.
