@@ -32,7 +32,10 @@ class AkisTest {
         Thread.sleep(900)
         inst.uiAutomation.takeScreenshot()?.let { b -> File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
-    private fun find(text: String, ms: Long = 8000): UiObject2 = dev.wait(Until.findObject(By.textContains(text)), ms)
+    /** Yavaş sanal cihazda sistemin "yanıt vermiyor" penceresi araya girerse "Bekle"ye basar. */
+    private fun calm() { dev.findObject(By.res("android:id/aerr_wait"))?.let { it.click(); Thread.sleep(800) } }
+    private fun find(text: String, ms: Long = 15_000): UiObject2 { waitUntil(ms) { calm(); dev.hasObject(By.textContains(text)) }; return found(text) }
+    private fun found(text: String): UiObject2 = dev.findObject(By.textContains(text))
         ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }
     private fun tap(text: String) { find(text).click(); Thread.sleep(500) }
     private fun waitUntil(ms: Long, ok: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { if (ok()) return true; Thread.sleep(300) }; return ok() }
@@ -56,7 +59,7 @@ class AkisTest {
         return File(app.filesDir, "ornek_$i.jpg").apply { outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) } }.path
     }
 
-    private fun tapExact(text: String) { (dev.wait(Until.findObject(By.text(text)), 8000) ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }).click(); Thread.sleep(500) }
+    private fun tapExact(text: String) { waitUntil(15_000) { calm(); dev.hasObject(By.text(text)) }; (dev.findObject(By.text(text)) ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }).click(); Thread.sleep(500) }
     /** Telefonun görünen Download/SozMuzikKlipAI klasöründeki dosyalar. */
     private fun visible(): List<String> = app.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Downloads.DISPLAY_NAME),
         "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?", arrayOf("Download/SozMuzikKlipAI/%"), null)!!.use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }

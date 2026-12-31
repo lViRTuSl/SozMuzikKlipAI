@@ -5,6 +5,7 @@ P=com.virtus.sozklip; mkdir -p ekran
 adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS || true
+adb shell settings put global hide_error_dialogs 1
 adb shell settings put secure show_ime_with_hard_keyboard 0
 adb shell am instrument -w $P.test/androidx.test.runner.AndroidJUnitRunner | tee ekran/sonuc.txt
 adb logcat -d | grep -E "AKIS|AndroidRuntime|FATAL" | tail -60 >> ekran/sonuc.txt
