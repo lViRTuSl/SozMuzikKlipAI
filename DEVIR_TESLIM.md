@@ -1,6 +1,6 @@
 # SözMüZiK KliP AI: devir teslim belgesi
 
-Son güncelleme: 2026-12-30 · Yayındaki sürüm: **0.10.0** (`versionCode` 35, 29 Aralık 2026) · Depo: `lViRTuSl/SozMuzikKlipAI` (şu an herkese açık) · Paket: `com.virtus.sozklip` · Eski ad: SözKlip
+Son güncelleme: 2026-12-31 · Yayındaki sürüm: **0.11.0** (`versionCode` 36, 31 Aralık 2026) · Depo: `lViRTuSl/SozMuzikKlipAI` (şu an herkese açık) · Paket: `com.virtus.sozklip` · Eski ad: SözKlip
 
 Bu belge projeyi hiç bilmeyen birinin ya da bir yapay zekânın kaldığı yerden devam edebilmesi içindir. Yapay zekâ kuralları `AGENTS.md` dosyasındadır. Doğrulanmayan şeyler açıkça işaretlidir.
 
@@ -15,9 +15,9 @@ Kapsam zamanla değişti:
 
 ## 2. Şu anki durum
 
-- `main` = yayındaki 0.10.0. **0.11.0 (`versionCode` 36) `claude/sahne-onay` dalında yazıldı, henüz derlenmedi ve denenmedi; deneme ve sahibinin yayın onayı bekleniyor** (sahne görselini inceleme, değiştirme, onaylama). Öteki `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
+- `main` = yayındaki 0.11.0. Yayınlanmamış iş yok. `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
 - 0.10.0 uygulamanın kendini güncellediği ilk sürümdür; bundan sonraki sürümler uygulamadan iner.
-- 0.9.0 ve 0.10.0 sanal cihazda denendi; **gerçek telefonda ve gerçek servis anahtarlarıyla denemesinin sonucu bu belgeye ulaşmadı.**
+- 0.9.0, 0.10.0 ve 0.11.0 sanal cihazda denendi; **gerçek telefonda ve gerçek servis anahtarlarıyla denemesinin sonucu bu belgeye ulaşmadı.**
 
 ## 3. Akış (ne nasıl çalışır)
 
@@ -115,7 +115,7 @@ Her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı es
 
 En yeni üstte. Her iş buraya tarihli olarak eklenir.
 
-- **2026-12-30 · 0.11.0 (dalda, yayınlanmadı)** İstek: sahne görseli büyük açılıp incelensin, beğenilmeyen galeriden ya da dosya yöneticisinden değiştirilsin, onaylanmayan görsel galeride görünmesin. Yapılan: 3. bölümdeki "İnceleme ve onay". Eski alt pencere kalktı, içindeki bütün işlemler tam ekrana taşındı. Denenmedi: GitHub 30 Aralık akşamı derleme makinesi vermedi, iş sırada kaldı. Birim testi ve `AkisTest` yeni akışa göre genişletildi. `.github/workflows/ekran.yml` geçicidir, birleştirmeden önce silinir.
+- **2026-12-31 · 0.11.0** İstek (30 Aralık): sahne görseli büyük açılıp incelensin, beğenilmeyen galeriden ya da dosya yöneticisinden değiştirilsin, onaylanmayan görsel galeride görünmesin. Yapılan: 3. bölümdeki "İnceleme ve onay". Eski alt pencere kalktı, içindeki bütün işlemler tam ekrana taşındı. Nasıl denendi: birim testleri (onayın saklanması, eski proje kaydı) ve sanal Android 14'te `AkisTest`: tam ekran, çift dokunuş ve iki parmakla yakınlaştırma, galeriden ve dosya yöneticisinden seçim, yan çekilmiş fotoğrafın düzelmesi, bozuk dosyada eski görselin kalması, onaydan önce klasörün boş olması, tek ve toplu onay, onaylı sahnelerden video, değişen görselin klasörden kalkması. Sahne görselleri örnek resimdi. Denenmedi: gerçek telefon, gerçek servis anahtarıyla üretim, AI video kopyasının (`sahne_NN.mp4`) klasöre yazılması, Android 8-9'da klasöre yazma. Yayın bir gün gecikti: GitHub'da 30 Aralık akşamı genel derleme makinesi arızası vardı. İlk sanal deneme sistemin "yanıt vermiyor" penceresi yüzünden kesildi; `ekran_dene.sh` artık bu pencereyi kapatır.
 - **2026-12-30** Devir belgesi, `AGENTS.md` ve `CLAUDE.md` eklendi. Kod değişmedi, sürüm çıkmadı.
 - **2026-12-29 · 0.10.0** Dört adımlı sade arayüz ve uygulamanın kendini güncellemesi (0.9.1 olarak ayrı çıkmadı, birlikte yayınlandı).
 - **2026-12-29 · 0.9.0** Gemini ile görsel denetimi ve şarkıyı dinleyip duyguyu sahnelere katma. Neon stilinden tabela ifadesi çıkarıldı.
