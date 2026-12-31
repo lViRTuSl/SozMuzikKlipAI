@@ -5,7 +5,10 @@ import android.content.Intent
 import android.graphics.*
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -104,8 +107,17 @@ class AkisTest {
 
         // tam ekran inceleme, yakınlaştırma, tarif
         tap("Gece iner"); find("Yeniden çiz"); shot("6-tam-ekran")
-        fun doubleTap() { val c = dev.findObject(By.desc("Sahne görseli")).visibleCenter; dev.click(c.x - 150, c.y - 60); dev.click(c.x - 150, c.y - 60); Thread.sleep(600) }
-        doubleTap(); shot("6b-yakin"); doubleTap()
+        fun doubleTap() {
+            val c = dev.findObject(By.desc("Sahne görseli")).visibleCenter; val t = SystemClock.uptimeMillis()
+            for ((k, a) in listOf(0L to MotionEvent.ACTION_DOWN, 30L to MotionEvent.ACTION_UP, 130L to MotionEvent.ACTION_DOWN, 160L to MotionEvent.ACTION_UP)) {
+                val wait = t + k - SystemClock.uptimeMillis(); if (wait > 0) Thread.sleep(wait)
+                val e = MotionEvent.obtain(t + if (k < 100) 0 else 130, t + k, a, c.x - 150f, c.y - 60f, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+                inst.uiAutomation.injectInputEvent(e, true); e.recycle()
+            }
+            Thread.sleep(700)
+        }
+        doubleTap(); shot("6b-yakin"); println("AKIS yakinken dugmeler duruyor: ${dev.hasObject(By.text("Tarif"))}"); doubleTap()
+        dev.findObject(By.desc("Sahne görseli")).pinchOpen(0.6f); shot("6b-iki-parmak"); doubleTap(); shot("6b-geri")
         if (!dev.hasObject(By.text("Tarif"))) { dev.pressBack(); Thread.sleep(600) }
         tapExact("Tarif"); find("Bu tarifle çiz"); dev.pressBack(); Thread.sleep(600)
         if (dev.hasObject(By.textContains("Bu tarifle"))) { dev.pressBack(); Thread.sleep(600) }
@@ -120,7 +132,7 @@ class AkisTest {
         println("AKIS galeriden secildi: " + waitUntil(8000) { img() != before && !vm.busy })
         repeat(3) { if (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1200) } }
         before = img(); tapExact("Değiştir"); tap("Dosyalardan seç"); Thread.sleep(4000); shot("6e-dosyalar")
-        dev.findObject(By.textContains("secilecek"))?.click()
+        (dev.findObject(By.textContains("secilecek")) ?: dev.findObject(By.res(java.util.regex.Pattern.compile(".*documentsui:id/(item_root|icon_thumb|thumbnail)"))))?.click()
         println("AKIS dosyadan secildi: " + waitUntil(8000) { img() != before && !vm.busy })
         repeat(3) { if (!dev.hasObject(By.text("Yeniden çiz"))) { dev.pressBack(); Thread.sleep(1200) } }
         // yan çekilmiş telefon fotoğrafı dik gelmeli
