@@ -1,7 +1,7 @@
 # SözMüZiK KliP AI
 MP3 + şarkı sözünden yapay zekâ ile sahne sahne müzik klibi üreten Android uygulaması (ViRTuS).
 
-Akış: ses analizi (süre + ritim) → söz zamanlama (LRC / Whisper / Gemini ses) → Gemini şarkıyı dinler (duygu, tempo, bölümler) → ritme oturan sahneler → sözlerin ve müziğin duygusunu yorumlayan sahne istemleri → görseller (Cloudflare / Pollinations…) → Gemini görsel denetimi (yazı ya da kesik baş varsa yeniden üretim) → görselleri inceleme, değiştirme ve onay → cihazda video (Ken Burns, geçiş, ritim nabzı, karaoke altyazı) → galeriye kayıt + paylaşım metni.
+Akış: ses analizi (süre + ritim) → söz zamanlama (LRC / Whisper / Gemini ses) → Gemini şarkıyı dinler (duygu, tempo, bölümler) → ritme oturan sahneler → sözlerin ve müziğin duygusunu yorumlayan sahne istemleri → karakter (referans görsel ya da onaylanan çizim) → görseller (Cloudflare FLUX.2 / FLUX.1 / Pollinations…) → Gemini görsel denetimi (yazı ya da kesik baş varsa yeniden üretim) → görselleri inceleme, değiştirme ve onay → cihazda video (Ken Burns, geçiş, ritim nabzı, karaoke altyazı; istenirse aynı görsellerden hem 16:9 hem 9:16) → galeriye kayıt + paylaşım metni.
 
 Arayüz: dört adım (Şarkı → Tarz → Sahneler → Video), her adımda altta tek ana düğme; servisler ve anahtarlar Ayarlar'da. `tools/ekran_dene.sh` akışı sanal cihazda düğmelere basarak dener.
 

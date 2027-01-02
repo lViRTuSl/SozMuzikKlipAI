@@ -152,9 +152,9 @@ class AkisTest {
         tap("Devam"); find("Nerede paylaşacaksın"); shot("3-tarz")
         tap("Neon"); assertEquals(3, vm.styleIdx)
         tap("Reels"); assertEquals(Aspect.PORTRAIT, vm.aspect)
-        tap("İkisi birden"); tap("Sinematik"); assertEquals(0, vm.styleIdx); assertTrue(vm.both && vm.aspect == Aspect.LANDSCAPE)
+        tap("İkisi de"); tap("Sinematik"); assertEquals(0, vm.styleIdx); assertTrue(vm.both && vm.aspect == Aspect.LANDSCAPE)
         // referans görsel ver, kaldır; kutu yalnız referans yokken görünür
-        dev.findObject(By.scrollable(true))?.scroll(Direction.DOWN, 2f); find("Tüm görsellerde aynı karakter"); shot("3b-ayni-karakter"); assertTrue(vm.cast.same)
+        dev.findObject(By.scrollable(true))?.scroll(Direction.DOWN, 2f); dev.findObject(By.scrollable(true))?.scroll(Direction.DOWN, 0.5f); find("Tüm görsellerde aynı karakter"); shot("3b-ayni-karakter"); assertTrue(vm.cast.same)
         ui { vm.setReference(Uri.fromFile(File(picture(8)))) }; assertTrue(waitUntil(8_000) { !vm.busy && vm.cast.refPath != null })
         find("Kaldır"); shot("3c-referans"); assertFalse(dev.hasObject(By.textContains("Tüm görsellerde")))
         tap("Kaldır"); find("Tüm görsellerde aynı karakter"); assertNull(vm.cast.refPath)

@@ -293,7 +293,7 @@ private fun StyleStep(vm: AppViewModel, openSettings: () -> Unit) {
         }
         Text("Nerede paylaşacaksın?", fontWeight = FontWeight.Black, fontSize = 20.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Triple(Aspect.LANDSCAPE, false, "YouTube"), Triple(Aspect.PORTRAIT, false, "Reels, TikTok"), Triple(Aspect.LANDSCAPE, true, "İkisi birden"), Triple(Aspect.SQUARE, false, "Kare")).forEach { (a, two, name) ->
+            listOf(Triple(Aspect.LANDSCAPE, false, "YouTube"), Triple(Aspect.PORTRAIT, false, "Reels"), Triple(Aspect.LANDSCAPE, true, "İkisi de"), Triple(Aspect.SQUARE, false, "Kare")).forEach { (a, two, name) ->
                 val sel = vm.aspect == a && vm.both == two
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(if (sel) Accent.copy(alpha = 0.22f) else Card)
                     .border(2.dp, if (sel) BrandGradient else SolidColor(Color.Transparent), RoundedCornerShape(18.dp))

@@ -1,6 +1,6 @@
 # SözMüZiK KliP AI: devir teslim belgesi
 
-Son güncelleme: 2027-01-02 · Yayındaki sürüm: **0.12.0** (`versionCode` 37, 2 Ocak 2027) · Depo: `lViRTuSl/SozMuzikKlipAI` (şu an herkese açık) · Paket: `com.virtus.sozklip` · Eski ad: SözKlip
+Son güncelleme: 2027-01-02 · Yayındaki sürüm: **0.13.0** (`versionCode` 38, 2 Ocak 2027) · Depo: `lViRTuSl/SozMuzikKlipAI` (şu an herkese açık) · Paket: `com.virtus.sozklip` · Eski ad: SözKlip
 
 Bu belge projeyi hiç bilmeyen birinin ya da bir yapay zekânın kaldığı yerden devam edebilmesi içindir. Yapay zekâ kuralları `AGENTS.md` dosyasındadır. Doğrulanmayan şeyler açıkça işaretlidir.
 
@@ -15,9 +15,9 @@ Kapsam zamanla değişti:
 
 ## 2. Şu anki durum
 
-- `main` = yayındaki 0.12.0. Yayınlanmamış iş yok. `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
+- `main` = yayındaki 0.13.0. Yayınlanmamış iş yok. `claude/*` ve `ekran-sade-tasarim` dalları bitmiş işlerin ve ekran denemesinin kalıntısıdır.
 - 0.10.0 uygulamanın kendini güncellediği ilk sürümdür; bundan sonraki sürümler uygulamadan iner.
-- 0.11.0 sahibinin telefonunda kilitlendi (bkz. iş günlüğü, 0.12.0). 0.12.0 sanal cihazda, **taklit servislerle** denendi; gerçek anahtarla ve gerçek telefonda henüz denenmedi.
+- 0.11.0 sahibinin telefonunda kilitlendi (bkz. iş günlüğü, 0.12.0). 0.12.0 ve 0.13.0 sanal cihazda, **taklit servislerle** denendi; gerçek anahtarla ve gerçek telefonda henüz denenmedi.
 
 ## 3. Akış (ne nasıl çalışır)
 
@@ -29,11 +29,13 @@ Ekranlar: başlangıç (Son projeye dön / Yeni klip) → **Şarkı → Tarz →
 2. **Söz zamanlama:** LRC varsa o; yoksa Whisper (Groq, yedeği Cloudflare; kelime kelime) ve `ai/WordAlign` ile sözlere hizalama (en az %35 eşleşme); yoksa Gemini ses; o da yoksa tahmin.
 3. **Şarkıyı dinleme** (`data/SongMood`): Gemini şarkıyı bir kez dinler (en çok 14 MB), duygu, tempo ve bölümler sahne istemlerine girer. Karaoke zamanlamasına dokunmaz.
 4. **Sahnelere bölme ve istem yazma** (`ai/Planner`): ritme oturan sahneler, onarlı parçalar hâlinde istem; her parça gelince kaydedilir, yanıtta atlanan sahne yeniden sorulur, kesik JSON kurtarılır; hiçbir servis yazamazsa yedek tarif konur ve sonraki "tamamla"da çizilmemiş olanlar yeniden yazdırılır. Son istem en çok 1500 karakter.
+   Her sahnede `person` bilgisi vardır: manzara ve enstrüman sahnelerinde karakter yoktur, onlara karakter tarifi ve örneği gönderilmez.
+   **Karakter** (`data/ProjectJson.kt` `Cast`, 0.13.0): Tarz adımında "Referans görsel ver" düğmesi; referans yoksa altında "Tüm görsellerde aynı karakter olsun" kutusu (yeni klipte açık gelir, eski projelerde kapalı sayılır). Referans varsa görünüşü bir kez Cloudflare Gemma'ya yazdırılır ve tarifler ona uydurulur; okunamazsa tarifler görünüşten söz etmez. Referans yok ve kutu açıksa tariflerden sonra bir karakter çizilir ve üretim **onay için durur** (`askCharacter`; bildirim de gider): onayla, yeniden çiz, kendi görselini ver ya da karaktersiz sürdür. Onaylanan karakter ya da referans, kişili her sahnenin çizimine 504 piksellik JPEG olarak eklenir. Referans yalnız Cloudflare'e gider; çizilen sahneleri denetim servisleri görür. Karakter üretimin ortasında değişirse yalnız çizilmemiş sahnelerin tarifi yeniden yazılır.
 5. **Görsel** (`ai/ImageGen`, `ai/CloudAi`): sıradaki etkin servis, aynı anda 3 sahne. Aksayan sahneler sonda bir kez daha denenir (servisin geri çevirdiği tarif sade tarifle). Servis kalmazsa iş durur ve her servisin neden çalışmadığı yazılır.
-6. **Görsel denetimi** (`ai/SceneAudit`): görsel okuyabilen servis 8 görsele tek istekte bakar; yazı ya da kesik baş varsa yeniden üretilir. En çok 2 tur, toplam en çok max(4, görsel/2), yalnız ücretsiz servislerle. Kullanıcı fotoğrafı ve elle yenilenen sahne denetlenmez.
+6. **Görsel denetimi** (`ai/SceneAudit`): görsel okuyabilen servis 8 görsele tek istekte bakar; yazı ya da kesik baş varsa yeniden üretilir; aynı yanıtta kişinin soldan ve sağdan sınırı da gelir (`subjectL/R`, dik video kadrajı için). En çok 2 tur, toplam en çok max(4, görsel/2), yalnız ücretsiz servislerle. Kullanıcı fotoğrafı ve elle yenilenen sahne denetlenmez.
 7. **İnceleme ve onay** (`ui/SceneViewer`, 0.11.0): görsele dokununca tam ekran açılır (kaydırma, yakınlaştırma, Onayla, Değiştir, Yeniden çiz, Tarif, Sil). "Değiştir" galeriden ya da dosya yöneticisinden seçtirir; `data/PhotoImport` seçileni doğru yönde, en çok 2560 piksellik JPG yapar. Üretilen her görsel onaysız başlar (`Scene.approved`) ve yalnız uygulamanın özel alanında durur. Onaylanınca `Download/SozMuzikKlipAI/<başlık>/` altına `sahne_NN.jpg`, varsa `sahne_NN.mp4` ve `sahneler.txt` yazılır. Görsel değişir ya da sahne silinirse onay düşer, klasördeki kopyası kaldırılır. Video ancak bütün sahneler onaylıyken oluşturulur. 0.10.0 ve öncesinin projelerinde kayıtta onay alanı yoktur; hazır görseller onaylı sayılır (zaten klasördeydiler).
 8. **İsteğe bağlı AI video:** fal.ai (ücretli) ile her görsel kısa videoya çevrilir.
-9. **Kurgu** (`render/VideoRenderer`): Ken Burns, geçiş, ritim nabzı, karaoke; galeriye `Movies/SozMuzikKlipAI`.
+9. **Kurgu** (`render/VideoRenderer`): Ken Burns, geçiş, ritim nabzı, karaoke; galeriye `Movies/SozMuzikKlipAI`. "İkisi de" seçiliyse aynı 16:9 görsellerden önce yatay, sonra dik (9:16) video çıkar, ek görsel hakkı harcanmaz. Dik videoda `render/Reframe` kişinin olduğu dilimi seçer: kişi dar yer kaplıyorsa görsel ekranı doldurur, genişse kişi kesilmeyecek kadar küçülür ve boşluk bulanık hâliyle dolar; kişinin yeri bilinmiyorsa (denetlenmemiş ya da kullanıcı görseli) hiç kırpılmaz.
 
 `WorkService` işi ön plan servisi ve uyanık kalma kilidiyle sürdürür. Proje `work/project.json` ile saklanır (`data/ProjectJson`); yeni şarkı "Klibi hazırla"ya basılana dek `next.mp3`te bekler, eski proje bozulmaz.
 
@@ -50,11 +52,13 @@ Klip başına Gemini Flash'a yaklaşık 5, Flash-Lite'a yaklaşık 5 istek gider
 | Söz zamanı | Groq Whisper → Cloudflare Whisper → Gemini Flash → Flash-Lite → tahmin |
 | Şarkının duygusu | Gemini Flash → Flash-Lite |
 | Sahne yazımı | Gemini Flash → Flash-Lite → Groq → OpenRouter (ücretsiz) → Mistral → Cloudflare Gemma → açılan ücretliler |
-| Çizim | Cloudflare FLUX → Pollinations → açılan ücretliler |
+| Çizim | Cloudflare FLUX.2 klein 4B (gerçek oran, karakter örneği) → Cloudflare FLUX.1 schnell (kare, örneksiz) → Pollinations → açılan ücretliler |
+| Karakter çizimi | yalnız FLUX.2; olmazsa üretim örneksiz sürer ve kullanıcıya söylenir |
+| Referansın görünüşü | yalnız Cloudflare Gemma |
 | Görsel denetimi | Flash-Lite → Mistral → Cloudflare Gemma → Gemini Flash |
 | AI video | fal (ücretli) |
 
-- **Yardımcı modeller** (`Providers.helpers`): aynı anahtarla çalışan ama kotası ayrı modeller (Flash-Lite, Whisper, Gemma). Ayrı kartları yoktur; anahtarı ve açık/kapalı ayarını `host` servisten alır, kota işaretleri kendilerinindir.
+- **Yardımcı modeller** (`Providers.helpers`): aynı anahtarla çalışan ama kotası ayrı modeller (Flash-Lite, Whisper, Gemma, FLUX.2). Ayrı kartları yoktur; anahtarı ve açık/kapalı ayarını `host` servisten alır, kota işaretleri kendilerinindir.
 - **Yedeğe geçiş** tek yerdedir: `ai/Failover`. Kota/anahtar sorunu servisi o çalışmada kapatır; üst üste aksayan da kapanır; geri çevrilen istek (400) yalnız o sahneyi etkiler; dakikalık sınırda ve internet kopunca sınırlı süre beklenir. `CancellationException` hiçbir yerde servis hatası sayılmaz; yeni `catch (e: Exception)` yazarken önce onu yukarı at.
 - **Ağ:** bütün istekler `ai/Net.kt` `fetch` ile gider: durdurunca bağlantı kesilir, süre sınırı vardır (metin 90, ses 120, görsel 75, sorgu 20 sn).
 - **Hata sözleri:** `ai/Trouble` bütün servis hatalarını düz Türkçe birkaç duruma indirger; ekrana ham ileti basılmaz.
@@ -65,7 +69,7 @@ Klip başına Gemini Flash'a yaklaşık 5, Flash-Lite'a yaklaşık 5 istek gider
 
 - **Gemini:** ücretsiz sınırlar model başına ve proje başınadır. Forumda Flash 3.8 için günde 20, Flash-Lite 3.5 için günde 500 istek yazıyor (kesin sayı AI Studio'da görünür). `gemini-3.5-flash-lite` ücretsiz katmanda yazı, görsel ve ses alır (fiyat sayfası). Flash'ın varsayılan düşünme düzeyi "medium"; uygulama "low" ister, kabul edilmezse ayarsız yineler. `gemini-2.5-flash-image` 15 Mart 2027'de kapanıyor → `gemini-3.1-flash-lite-image`.
 - **Groq:** `gpt-oss-120b` ve `whisper-large-v3-turbo` sürüyor.
-- **Cloudflare:** günde 10.000 nöron; flux-1-schnell 1024x1024 yaklaşık 58 nöron (günde ~170). Gemma 4 ücretsiz planda açık. Günlük hak iletisi 3036/429, geçici doluluk 3040/429.
+- **Cloudflare:** günde 10.000 nöron, bütün modeller aynı havuzdan harcar (`Prefs.spend` yaklaşık sayar). FLUX.2 klein 4B 1 megapiksele kadar 104,2 nöron, örnek görsel megapiksel başına 21,48 (504 pikselde ~4): günde ~95, karakter örneğiyle ~91 görsel. Çok parçalı form ister; ölçü 256-1920, örnekler `input_image_0..3` ve 512 pikselden küçük. Uygulama 1360x768, 768x1360 ve 1024x1024 ister (1 megapiksel altı). flux-1-schnell ~58 nöron (günde ~170). Gemma 4 ücretsiz planda açık. Günlük hak iletisi 3036/429, geçici doluluk 3040/429.
 - **OpenRouter:** eski varsayılan `openrouter/auto` ücretliydi → `openrouter/free` (10 krediden az alınmışsa günde 50 istek). Elle model yazan kullanıcıya dokunulmaz.
 - **Mistral:** `mistral-small-latest` görsel de okur; ses servisi kelime zamanı vermediği için zamanlamada kullanılmaz.
 - **Pollinations:** artık anahtar şart; anahtarsız deneme kaldırıldı.
@@ -81,7 +85,7 @@ app/src/main/java/com/virtus/sozklip/
   AppViewModel.kt (akışın tamamı)  WorkRunner.kt (süren işin tek sahibi)  MainActivity.kt  WorkService.kt
   ai/      Planner, CloudAi, GeminiCloud, Net (istek), Failover (yedeğe geçiş), Trouble (hata sözleri), Limits, ImageGen, SceneAudit, WordAlign, SafeDns (DNS hatasında DoH)
   data/    Providers, Prefs, Models (stiller, oranlar), Lyrics, SongMood, ProjectJson, ProjectStore (görünen klasör), PhotoImport, Gallery
-  render/  AudioTools, VideoFrames, VideoRenderer
+  render/  AudioTools, VideoFrames, VideoRenderer, Reframe (dik video kadrajı)
   ui/      Screens, SceneViewer (tam ekran sahne), Settings, StyleArt, Theme, UpdateUi
   update/  Updater (kendini güncelleme)
 app/src/test/ CoreTest, UretimTest (takılma durumları)       app/src/androidTest/ AkisTest (dört adımlı akış, taklit servislerle: NetHook)
@@ -127,7 +131,8 @@ Her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı es
 ## 9. Bilinen sorunlar ve doğrulanmayanlar
 
 - Cloudflare dışında ücretsiz görsel yedeği ancak Pollinations anahtarı girilirse var.
-- Cloudflare `flux-1-schnell` boyut ayarı almaz, kare üretir. `flux-2-klein-4b` boyut alır ve başvuru görseli kabul eder (belgesi bulundu, bkz. açık işler), ama görsel başına daha çok hak harcar; geçiş sahibine önerildi.
+- Cloudflare `flux-1-schnell` boyut ayarı almaz, kare üretir ve karakter örneği kabul etmez; yalnız FLUX.2 çalışmazsa devreye girer.
+- FLUX.2 karakter benzerliğinin gerçek sonucu görülmedi (anahtar yok). Model yalnız bir örnek görselden gider; yüz birebir aynı çıkmayabilir.
 - fal.ai "data URI" görseli her modelde kabul etmeyebilir; görsel 1280 piksele küçültülüp gönderiliyor.
 - Runway, Luma, Kling, Veo resmî API ayrıntıları doğrulanamadı; bunlar yalnız fal model alanından kullanılabilir.
 - Eski anahtar bir dönem depodaydı; Android 12 ve altında geçerliliği sürdüğü için kullanıcılar APK'yı yalnız resmî sürüm sayfasından almalı.
@@ -136,16 +141,14 @@ Her sürüm iki anahtarla imzalanır (`tools/imzala.sh`): Android 12 ve altı es
 
 1. **"Video oluşturma" ikinci seçeneği:** 27 Aralık'ta istendi (MP3 + söz akışı aynen kalsın, ana ekrana istem + görselle video üretme eklensin; birden çok video servisi, kredisi olan kendiliğinden kullanılsın, odak ücretsiz haklar). Araştırma yapıldı: Agnes AI ücretsiz video API'si aday, günlük sınırı ve gizliliği belirsiz; öteki ücretsiz haklar tek seferlik. Sahibi "Şimdi değil" dedi. **Kendisi açana kadar başlanmaz.**
 2. **Deponun kapatılması:** 20 Aralık'ta "tam sorunsuz çalışınca kapatırız" denmişti; artık kendini güncelleme açık depoya bağlı. Kapatılacaksa önce güncelleme için ayrı açık bir sürüm deposu gerekir. Karar sahibinin.
-3. Öneriler (2 Ocak 2027, sahibinin seçimini bekliyor):
-   - **FLUX.2 klein 4B'ye geçiş** (aynı Cloudflare anahtarı): gerçek 16:9 ve 9:16, kenar bulanıklığı biter. Çok parçalı form ister (`prompt`, `width`, `height` 256-1920, `seed`), 1 megapiksele kadar 104,2 nöron = günde ~95 görsel.
-   - **Aynı karakter bütün klipte:** aynı model `input_image_0..3` ile (512 pikselden küçük) başvuru görseli alır; onaylanan ilk sahne ötekilere örnek verilir.
-   - **Pollinations anahtarı** girilirse çizimde ikinci servis olur (ücretsiz hak miktarı doğrulanamadı).
-   - **Tek üretimden iki video:** aynı klibin 16:9 ve 9:16 hâli birlikte çıkar; yeni görsel hakkı harcamaz.
+3. Pollinations anahtarı önerildi (çizimde ikinci ücretsiz servis; hak miktarı doğrulanamadı), seçilmedi.
 4. Ücretli Gemini video önerildi, seçilmedi.
 
 ## 11. İş günlüğü
 
 En yeni üstte. Her iş buraya tarihli olarak eklenir.
+
+- **2027-01-02 · 0.13.0** İstek: gerçek 16:9 görsel, bütün klipte aynı karakter, tek üretimden iki video; başlamadan önce referans görsel verme düğmesi, verilmezse altında "aynı karakter" kutusu. Yapılan: bölüm 3 ve 4'teki karakter düzeni, FLUX.2 klein 4B, "İkisi de" seçeneği ve `Reframe`. Claude'un seçimleri (sahibine bildirildi): kutu açık gelir; karakter sahnelerden önce onaya sunulur; kişisiz sahnelere karakter konmaz; referans görsel yalnız Cloudflare'e gönderilir. **Denendi:** birim testleri (karakter seçimi, eski proje kaydı, dik kadrajda kişinin kesilmemesi) ve sanal Android 14'te taklit servislerle `AkisTest`: referans ver/kaldır, karakteri onaylama ve yeniden çizme, örneğin yalnız kişili sahnelere gitmesi, 1360x768 isteği, hak dolması ve sürdürme, iki videonun ölçüsü ve süresi. **Denenmedi:** gerçek anahtarla FLUX.2 çizimi ve karakter benzerliği, gerçek telefon.
 
 - **2027-01-02 · 0.12.0** İstek: 0.11.0'da "Eksik sahneleri tamamla" çalışmıyor, üretim yarım kalıyor; akıllıca tasarlansın, servisler kontrol edilip her katmanda verimli kullanılsın. **Neden:** Durdur'a basınca ekran hemen "durdu" diyor ama eski iş, yanıt bekleyen ağ isteği yüzünden dakikalarca kapanmıyordu; ardından başlatılan yeni işin durumunu geç kapanan eski iş siliyordu. Ekran "Yarım kaldı" derken yeni iş arkada sürdüğünden düğme "Önce süren iş bitsin" deyip reddediyordu. Ayrıca iptal servis hatası sayılıyor ("StandaloneCoroutine was cancelled"), iptal edilen iş bütün servisleri dolaşıp hepsini bozuk işaretliyor, Groq ve Gemini'nin dakikalık sınırı içindeki "billing" kelimesi yüzünden günlük sanılıyor, tek sahnenin geri çevrilmesi görsel servisini bütün tur için kapatıyordu. **Yapılan:** bölüm 3 ve 4'teki düzen (WorkRunner, produce, Failover, Net, Trouble, katmanlar, yardımcı modeller), güncel modeller, eski hata kayıtlarının bir kez silinmesi, arka plan servisinin güvenli açılıp kapanması. **Denendi:** birim testleri (durdurup yeniden başlatma, yanıt vermeyen servis, bütün servislerin durması, internet kopması, dakikalık sınır, kaldığı yerden tarif yazımı, gerçek servis iletileri) ve sanal Android 14'te `AkisTest` taklit servislerle: Gemini yanıt vermezken Durdur ve hemen sürdürme, Groq ve Cloudflare Whisper'ın olmaması, bir tarifin geri çevrilmesi, görsel hakkının yarıda dolması, uygulamanın kapanıp açılması, eksiklerin hazırlara dokunmadan tamamlanması, denetim, onay, video. **Denenmedi:** gerçek telefon, gerçek anahtarlar; Cloudflare Whisper/Gemma ve Flash-Lite'ın gerçek yanıtları.
 
