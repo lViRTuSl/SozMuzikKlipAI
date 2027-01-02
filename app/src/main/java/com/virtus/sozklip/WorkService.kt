@@ -25,16 +25,23 @@ class WorkService : Service() {
         runCatching {
             ServiceCompat.startForeground(this, ID, n, if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
         }.onFailure { stopSelf(); return START_NOT_STICKY }
+        up = true
+        if (!running) { stopSelf(); return START_NOT_STICKY } // iş, servis açılamadan bitti
         if (lock == null) lock = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sozmuzik:work").apply { acquire(3 * 60 * 60_000L) }
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { lock?.takeIf { it.isHeld }?.release(); lock = null; super.onDestroy() }
+    /** Android 15+: arka plan süresi dolunca sistem servisi kapatmamızı ister (kapatılmazsa uygulamayı düşürür). */
+    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+
+    override fun onDestroy() { up = false; lock?.takeIf { it.isHeld }?.release(); lock = null; super.onDestroy() }
 
     companion object {
         private const val ID = 7; private const val CH = "work"
         private var running = false
+        /** Ön plan bildirimi gerçekten açıldı mı; açılmadan durdurulan servis Android'de uygulamayı düşürür. */
+        private var up = false
 
         private fun build(ctx: Context, text: String, p: Int): Notification {
             val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -63,7 +70,7 @@ class WorkService : Service() {
         fun stop(ctx: Context) {
             if (!running) return
             running = false
-            runCatching { ctx.stopService(Intent(ctx, WorkService::class.java)) }
+            if (up) runCatching { ctx.stopService(Intent(ctx, WorkService::class.java)) }
         }
     }
 }

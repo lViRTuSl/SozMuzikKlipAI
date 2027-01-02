@@ -1,75 +1,36 @@
 package com.virtus.sozklip.ai
 
 import android.graphics.BitmapFactory
-import com.virtus.sozklip.data.Kind
 import com.virtus.sozklip.data.Prefs
 import com.virtus.sozklip.data.Provider
 import com.virtus.sozklip.data.Providers
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 
-class ProviderDown(msg: String) : Exception(msg)
-
-/** Etkin görsel sağlayıcılarını Ayarlar'daki sırayla dener; kota/anahtar sorunu olanı o tur için atlar.
+/** Sahne görselini çalışan servislerden birine çizdirir; aynı anda birkaç sahne için çağrılabilir.
  *  freeOnly: denetimin kendiliğinden yenilemesi ücretli servise para harcatmasın. */
-class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val notify: (String) -> Unit) {
-    private val off = HashSet<String>()
-    private val gate = Mutex()
-    private var lastCall = 0L
+class ImageGen(private val ai: CloudAi, private val prefs: Prefs, notify: (String) -> Unit) {
+    // aynı anda PARALLEL istek gittiği için tek bir duraklama servisi kapatmasın
+    private val chain = Failover({ prefs.ready(Providers.drawing) }, { prefs.cooling(Providers.drawing) }, notify, strikeLimit = PARALLEL + 1)
+    private val lastCall = HashMap<String, Long>()
 
-    fun reset() = off.clear()
+    fun reset() = chain.reset()
 
-    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, freeOnly: Boolean = false): String = gate.withLock {
-        fun ok(pr: Provider) = pr.id !in off && (!freeOnly || pr.id in Providers.freeImages)
-        var list = prefs.active(Kind.IMAGE).filter { ok(it) }
-        // hepsi dakikalık sınırdaysa en yakın açılışı bekle (en fazla ~5 dk)
-        var waited = 0L
-        while (list.isEmpty() && waited < 300_000) {
-            val next = prefs.coolingDown(Kind.IMAGE).filter { ok(it) }.minOfOrNull { prefs.exhaustedUntil(it) } ?: break
-            val ms = (next - System.currentTimeMillis()).coerceIn(1_000, 300_000)
-            notify("Görsel servisleri kısa süreli sınırda; ${ms / 1000} sn bekleniyor")
-            delay(ms + 500); waited += ms
-            list = prefs.active(Kind.IMAGE).filter { ok(it) }
-        }
-        if (list.isEmpty()) throw ProviderDown("Ayarlar'da çalışan görsel servisi kalmadı")
-        val errors = mutableListOf<String>()
-        var failed: String? = null
-        for (pr in list) {
-            failed?.let { notify("$it; ${pr.name} kullanılıyor"); failed = null }
-            for (attempt in 0 until 3) {
-                // Pollinations anahtarsız kullanımda istekler arası ~15 sn ister
-                val gap = if (pr.id == "pollinations" && prefs.key(pr).isBlank()) 16000 else 2000
-                val wait = lastCall + gap - System.currentTimeMillis(); if (wait > 0) delay(wait)
-                lastCall = System.currentTimeMillis()
-                try {
-                    val b = ai.image(pr, prompt, w, h, seed)
-                    if (isImage(b)) { out.writeBytes(b); return@withLock pr.name }
-                    errors += "${pr.name}: geçersiz görsel"; break
-                } catch (e: HttpError) {
-                    errors += "${pr.name}: ${e.message}"
-                    if (Limits.classify(e.code, e.raw) == Limits.Hit.SHORT) break // kısa sınır: sıradakine geç, süre dolunca geri gelir
-                    if (e.code in 400..499 && e.code != 408) { off += pr.id; break } // anahtar/kota/istek sorunu
-                    if (attempt == 2) off += pr.id else delay(4000L shl attempt)
-                } catch (e: GeminiException) {
-                    errors += "${pr.name}: ${e.message}"
-                    if (Limits.classify(e.code, e.raw) == Limits.Hit.SHORT) break
-                    if (e.code in 400..499 || attempt == 2) { off += pr.id; break }
-                    delay(4000L shl attempt)
-                } catch (e: IOException) {
-                    errors += "${pr.name}: bağlantı (${e.javaClass.simpleName})"
-                    if (attempt == 2) off += pr.id else delay(3000)
-                } catch (e: Exception) {
-                    errors += "${pr.name}: ${e.message}"; off += pr.id; break
-                }
-            }
-            failed = "${pr.name} çalışmadı (${errors.lastOrNull()?.substringAfter(": ")?.take(70) ?: "hata"})"
-        }
-        if (prefs.active(Kind.IMAGE).none { ok(it) } && prefs.coolingDown(Kind.IMAGE).none { ok(it) })
-            throw ProviderDown("Görsel servisleri çalışmadı: ${errors.distinct().takeLast(4).joinToString("; ")}")
-        throw Exception(errors.lastOrNull() ?: "görsel üretilemedi")
+    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, freeOnly: Boolean = false): String =
+        chain.run(300_000, { !freeOnly || !it.paid }) { pr ->
+            pace(pr)
+            val b = ai.image(pr, prompt, w, h, seed)
+            withContext(Dispatchers.IO) { if (!isImage(b)) throw OddAnswer("görsel gelmedi"); out.writeBytes(b) }
+            pr.name
+        }.first
+
+    /** Aynı servise giden istekler arasında kısa aralık bırakır. */
+    private suspend fun pace(pr: Provider) {
+        val at = maxOf(System.currentTimeMillis(), (lastCall[pr.id] ?: 0) + 700)
+        lastCall[pr.id] = at
+        delay(at - System.currentTimeMillis())
     }
 
     private fun isImage(b: ByteArray): Boolean {
@@ -77,4 +38,6 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
         BitmapFactory.decodeByteArray(b, 0, b.size, o)
         return o.outWidth > 0
     }
+
+    companion object { const val PARALLEL = 3 }
 }

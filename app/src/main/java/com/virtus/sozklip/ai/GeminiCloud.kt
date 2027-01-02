@@ -1,8 +1,6 @@
 package com.virtus.sozklip.ai
 
 import android.util.Base64
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,29 +8,33 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-class GeminiException(val code: Int, msg: String, val raw: String = msg) : Exception("Gemini $code: $msg")
-
 class GeminiCloud(private val key: String, private val http: OkHttpClient) {
 
-    suspend fun call(model: String, parts: JSONArray, json: Boolean = false, image: Boolean = false, temperature: Double = 0.9): JSONObject =
-        withContext(Dispatchers.IO) {
-            val cfg = JSONObject().put("temperature", temperature).put("maxOutputTokens", 32768)
-            if (json) cfg.put("responseMimeType", "application/json")
-            if (image) cfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
-            val body = JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-                .put("generationConfig", cfg)
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                .header("x-goog-api-key", key)
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            http.newCall(req).execute().use { r ->
-                val s = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw GeminiException(r.code, s.take(400), s.take(4000))
-                JSONObject(s)
-            }
+    /** extras: hız ve çeşitlilik ayarları; model kabul etmezse (400) istek bunlarsız bir kez yinelenir. */
+    suspend fun call(model: String, parts: JSONArray, json: Boolean = false, image: Boolean = false, temperature: Double = 0.9, limit: Long = 90, extras: Boolean = true): JSONObject {
+        val cfg = JSONObject().put("maxOutputTokens", 32768)
+        if (extras) {
+            cfg.put("temperature", temperature)
+            // Flash kendiliğinden uzun düşünüyor; "low" yanıtı hızlandırır
+            if (!image && (model.endsWith("-latest") || model.startsWith("gemini-3"))) cfg.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
         }
+        if (json) cfg.put("responseMimeType", "application/json")
+        if (image) cfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", cfg)
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .header("x-goog-api-key", key)
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val r = http.fetch(req, limit)
+        val s = String(r.body)
+        if (r.ok) return JSONObject(s)
+        if (r.code == 400 && extras && !image && listOf("thinking", "temperature").any { it in s.lowercase() })
+            return call(model, parts, json, image, temperature, limit, extras = false)
+        throw GeminiException(r.code, s.take(400), s.take(4000), r.retryAfter)
+    }
 
     suspend fun text(model: String, prompt: String, json: Boolean = false, audio: ByteArray? = null, audioMime: String = "audio/mpeg"): String {
         val parts = JSONArray()
@@ -41,7 +43,7 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
                 .put("data", Base64.encodeToString(audio, Base64.NO_WRAP)))
         )
         parts.put(JSONObject().put("text", prompt))
-        return ask(model, parts, json)
+        return ask(model, parts, json, limit = if (audio != null) 120 else 90)
     }
 
     /** Birden fazla görseli tek istekte sorar; her görselin önüne "Image #numara" etiketi konur. */
@@ -54,10 +56,11 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
         return ask(model, parts, json = true, temperature = 0.0)
     }
 
-    private suspend fun ask(model: String, parts: JSONArray, json: Boolean, temperature: Double = 0.9): String {
-        val resp = try { call(model, parts, json, temperature = temperature) } catch (e: GeminiException) {
-            // eski model adı kaldırıldıysa güncel Flash takma adıyla bir kez daha dene
-            if (e.code == 404 && model != "gemini-flash-latest") call("gemini-flash-latest", parts, json, temperature = temperature) else throw e
+    private suspend fun ask(model: String, parts: JSONArray, json: Boolean, temperature: Double = 0.9, limit: Long = 90): String {
+        val resp = try { call(model, parts, json, temperature = temperature, limit = limit) } catch (e: GeminiException) {
+            // model adı kaldırıldıysa aynı ailenin güncel adıyla bir kez daha dene
+            val other = if ("lite" in model) "gemini-3.5-flash-lite" else "gemini-flash-latest"
+            if (e.code == 404 && model != other) call(other, parts, json, temperature = temperature, limit = limit) else throw e
         }
         return partsOf(resp).let { p -> (0 until p.length()).mapNotNull { p.getJSONObject(it).optString("text").ifEmpty { null } }.joinToString("") }
     }

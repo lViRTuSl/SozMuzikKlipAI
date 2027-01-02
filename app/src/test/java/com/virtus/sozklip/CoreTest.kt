@@ -2,20 +2,61 @@ package com.virtus.sozklip
 
 import com.virtus.sozklip.ai.Limits
 import com.virtus.sozklip.ai.Planner
-import com.virtus.sozklip.ai.RetryPolicy
+import com.virtus.sozklip.ai.ItemFailed
+import com.virtus.sozklip.ai.ServicesDown
+import com.virtus.sozklip.ai.Trouble
+import com.virtus.sozklip.ai.fetch
 import com.virtus.sozklip.ai.SceneAudit
 import com.virtus.sozklip.data.*
 import com.virtus.sozklip.update.Release
 import com.virtus.sozklip.update.Updater
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class CoreTest {
-    // 1) yeniden deneme yalnız bir kez
-    @Test fun retryOnlyOnce() {
-        assertEquals(listOf(1, 2), RetryPolicy.targets(listOf(1, 2), 1))
-        assertTrue(RetryPolicy.targets(listOf(1, 2), 0).isEmpty())
+    // istek durdurulunca bağlantı hemen kesilir; yanıt vermeyen servis süre sınırında bırakılır
+    @Test fun fetchStops() {
+        java.net.ServerSocket(0).use { srv -> // bağlantıyı kabul eder, hiç yanıt vermez
+            val req = Request.Builder().url("http://127.0.0.1:${srv.localPort}/").build()
+            runBlocking {
+                val t0 = System.currentTimeMillis()
+                val j = launch(Dispatchers.Default) { OkHttpClient().fetch(req, 60) }
+                delay(400); j.cancelAndJoin()
+                assertTrue(System.currentTimeMillis() - t0 < 5_000)
+                val e = runCatching { OkHttpClient().fetch(req, 1) }.exceptionOrNull()!!
+                assertEquals(Trouble.SLOW, Trouble.of(e))
+            }
+        }
+    }
+
+    // tarif yazımı: parça parça teslim edilir, atlanan sahne yeniden istenir, servis kalmazsa yedek tarif konur, hazır olanlara dokunulmaz
+    @Test fun writeOnlyMissing() = runBlocking {
+        val scenes = (0 until 23).map { Scene(it, it * 6000L, it * 6000L + 6000, "söz", prompt = if (it < 3) "hazır $it" else "") }
+        fun answer(ids: List<Int>) = """{"bible":"B","scenes":[${ids.joinToString(",") { """{"i":$it,"prompt":"yeni $it","motion":"pan_up"}""" }}]}"""
+        suspend fun go(from: List<Scene>, ask: (Int, List<Int>) -> String): Triple<List<Scene>, Int, Int> {
+            var now = from; var n = 0
+            val plain = Planner.writeMissing({ p, read -> val ids = Regex("(?m)^#(\\d+) ").findAll(p).map { it.groupValues[1].toInt() }.toList(); read(ask(n++, ids)) },
+                "Ad", "stil", "", Aspect.LANDSCAPE, emptyList(), from, "", null) { _, part -> val by = part.associateBy { it.id }; now = now.map { by[it.id] ?: it } }
+            return Triple(now, plain, n)
+        }
+        // ilk yanıtta bir sahne eksik: ikinci turda yalnız o sorulur
+        val (all, plain, asks) = go(scenes) { n, ids -> answer(if (n == 0) ids.drop(1) else ids) }
+        assertEquals(0, plain); assertEquals(3, asks); assertEquals("hazır 2", all[2].prompt); assertEquals("yeni 3", all[3].prompt); assertEquals("yeni 22", all[22].prompt)
+        // ilk parçadan sonra bütün servisler durdu: yazılanlar kalır, sonrası yedek tarif
+        val (half, left, _) = go(scenes) { n, ids -> if (n == 0) answer(ids) else throw ServicesDown("yok", false) }
+        assertEquals(10, left); assertEquals("yeni 12", half[12].prompt); assertEquals(Planner.fallbackPrompt(half[13], "stil", ""), half[13].prompt)
+        // kaldığı yerden: yalnız yedek tarifli sahneler yeniden yazdırılır
+        val (done, rest, again) = go(half) { _, ids -> assertEquals((13..22).toList(), ids); answer(ids) }
+        assertEquals(0, rest); assertEquals(1, again); assertEquals("yeni 12", done[12].prompt); assertEquals("yeni 13", done[13].prompt)
+        // model baştan numaraladıysa sıraya göre eşlenir
+        assertEquals("yeni 1", Planner.parsePlan(answer(listOf(0, 1)), scenes.subList(11, 13)).scenes[1].prompt)
+        // parça geri çevrildiyse ötekiler sürer
+        val (_, one, _) = go(scenes) { _, ids -> if (3 in ids) throw ItemFailed(Trouble.REFUSED) else answer(ids) }
+        assertEquals(10, one)
     }
 
     // 3) dakikalık sınır günü kapatmasın, günlük kota kapatsın
@@ -94,8 +135,12 @@ class CoreTest {
         assertFalse(back.karaoke)
         assertEquals(1500L, back.lines[0].words[0][1])
         assertEquals(snap.scenes[0], back.scenes[0])
-        assertEquals(SceneStatus.FAILED, back.scenes[1].status)
-        assertEquals("yarıda kaldı", back.scenes[1].error)
+        assertEquals(SceneStatus.PENDING, back.scenes[1].status); assertNull(back.scenes[1].error)
+        assertTrue(back.timed)
+        // sahneler bölünmeden durmuş proje de kaldığı yerden sürer
+        assertFalse(ProjectJson.read(ProjectJson.write(snap.copy(scenes = emptyList(), timed = false))).timed)
+        // eski sürümün teknik iletisi ekrana gelmez
+        assertNull(ProjectJson.read(ProjectJson.write(snap.copy(scenes = listOf(snap.scenes[1].copy(status = SceneStatus.FAILED, error = "HTTP 500: x"))))).scenes[0].error)
         // onay saklanır; 0.10.0 ve öncesinin kaydında onay alanı yoktur, hazır görseller onaylı sayılır
         assertFalse(back.scenes[0].approved)
         val ok = snap.copy(scenes = snap.scenes.map { it.copy(approved = it.id == 0) })

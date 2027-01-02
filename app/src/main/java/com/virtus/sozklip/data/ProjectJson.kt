@@ -8,13 +8,15 @@ data class Snapshot(
     val songName: String, val songTitle: String, val durationMs: Long, val lyricsText: String, val extraPrompt: String,
     val styleIdx: Int, val aspect: Aspect, val karaoke: Boolean, val bible: String, val engineInfo: String,
     val lines: List<LyricLine>, val scenes: List<Scene>, val mood: SongMood? = null,
+    /** Sözlerin zamanlaması bitti mi; bitmediyse devam ederken oradan başlanır. */
+    val timed: Boolean = true,
 )
 
 object ProjectJson {
     fun write(s: Snapshot): String = JSONObject()
         .put("v", 1).put("songName", s.songName).put("songTitle", s.songTitle).put("durationMs", s.durationMs)
         .put("lyrics", s.lyricsText).put("extra", s.extraPrompt).put("style", s.styleIdx).put("aspect", s.aspect.name)
-        .put("karaoke", s.karaoke).put("bible", s.bible).put("engine", s.engineInfo)
+        .put("karaoke", s.karaoke).put("bible", s.bible).put("engine", s.engineInfo).put("timed", s.timed)
         .apply { s.mood?.let { put("mood", it.toJson()) } }
         .put("lines", JSONArray().apply {
             s.lines.forEach { l ->
@@ -30,7 +32,7 @@ object ProjectJson {
             }
         }).toString()
 
-    /** Yarıda kalan (üretilirken kapanan) sahneler "başarısız" olarak döner ki yeniden denenebilsin. */
+    /** Yarıda kalan (üretilirken kapanan) sahne görseli varsa hazır, yoksa bekliyor olarak döner. */
     fun read(json: String): Snapshot {
         val o = JSONObject(json)
         val la = o.optJSONArray("lines") ?: JSONArray()
@@ -45,7 +47,8 @@ object ProjectJson {
             val img = c.optString("img").ifBlank { null }
             var st = runCatching { SceneStatus.valueOf(c.optString("status")) }.getOrDefault(SceneStatus.FAILED)
             var err = c.optString("err").ifBlank { null }
-            if (st == SceneStatus.WORKING || st == SceneStatus.PENDING || (st == SceneStatus.DONE && img == null)) { st = SceneStatus.FAILED; err = "yarıda kaldı" }
+            if (st == SceneStatus.WORKING || st == SceneStatus.DONE && img == null) { st = if (img != null) SceneStatus.DONE else SceneStatus.PENDING; err = null }
+            if (err != null && Regex("HTTP|Gemini \\d|cancel|timeout|yarıda", RegexOption.IGNORE_CASE).containsMatchIn(err)) err = null // eski sürümlerin teknik iletileri
             Scene(c.getInt("id"), c.getLong("s"), c.getLong("e"), c.optString("lyrics"), c.optString("prompt"), Motion.parse(c.optString("motion")),
                 img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err, c.optBoolean("checked"),
                 // 0.10.0 ve öncesinin kaydında onay yok: o görseller zaten klasöre yazılmıştı, onaylı sayılır
@@ -54,6 +57,6 @@ object ProjectJson {
         return Snapshot(o.optString("songName"), o.optString("songTitle"), o.optLong("durationMs"), o.optString("lyrics"), o.optString("extra"),
             o.optInt("style"), runCatching { Aspect.valueOf(o.optString("aspect")) }.getOrDefault(Aspect.LANDSCAPE), o.optBoolean("karaoke", true),
             o.optString("bible"), o.optString("engine"), lines, scenes,
-            o.optJSONObject("mood")?.let { SongMood.read(it, o.optLong("durationMs")) })
+            o.optJSONObject("mood")?.let { SongMood.read(it, o.optLong("durationMs")) }, o.optBoolean("timed", scenes.isNotEmpty()))
     }
 }

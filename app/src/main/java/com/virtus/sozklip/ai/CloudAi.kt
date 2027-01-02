@@ -3,6 +3,7 @@ package com.virtus.sozklip.ai
 import android.util.Base64
 import com.virtus.sozklip.data.Prefs
 import com.virtus.sozklip.data.Provider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -15,11 +16,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
-class HttpError(val code: Int, val body: String, val raw: String = body, val retryAfter: String? = null) : Exception("HTTP $code${if (body.isNotBlank()) ": $body" else ""}")
-
 /** Tüm bulut sağlayıcılarına tek kapıdan erişim (metin, görsel, video). */
 class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     private val json = "application/json".toMediaType()
+    private companion object { const val TEXT_SEC = 90L; const val AUDIO_SEC = 120L; const val IMAGE_SEC = 75L; const val CHECK_SEC = 20L }
 
     private fun errText(s: String?): String = runCatching {
         val o = JSONObject(s ?: "")
@@ -28,19 +28,17 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
             ?: o.optString("detail").ifBlank { o.optString("message") }.ifBlank { o.optString("error") }
     }.getOrNull()?.takeIf { it.isNotBlank() }?.take(160) ?: (s ?: "").take(160)
 
-    private suspend fun exec(r: Request): ByteArray = withContext(Dispatchers.IO) {
-        http.newCall(r).execute().use { res ->
-            val b = res.body?.bytes() ?: ByteArray(0)
-            if (!res.isSuccessful) String(b).let { throw HttpError(res.code, errText(it), it.take(4000), res.header("Retry-After")) }
-            b
-        }
+    private suspend fun exec(r: Request, limit: Long = IMAGE_SEC): ByteArray {
+        val res = http.fetch(r, limit)
+        if (!res.ok) String(res.body).let { throw HttpError(res.code, errText(it), it.take(4000), res.retryAfter) }
+        return res.body
     }
     private fun post(url: String, body: JSONObject, vararg h: Pair<String, String>) =
         Request.Builder().url(url).post(body.toString().toRequestBody(json)).apply { h.forEach { header(it.first, it.second) } }.build()
     private fun get(url: String, vararg h: Pair<String, String>) =
         Request.Builder().url(url).apply { h.forEach { header(it.first, it.second) } }.build()
-    private suspend fun jpost(url: String, body: JSONObject, vararg h: Pair<String, String>) = JSONObject(String(exec(post(url, body, *h))))
-    private suspend fun jget(url: String, vararg h: Pair<String, String>) = JSONObject(String(exec(get(url, *h))))
+    private suspend fun jpost(url: String, body: JSONObject, vararg h: Pair<String, String>, limit: Long = IMAGE_SEC) = JSONObject(String(exec(post(url, body, *h), limit)))
+    private suspend fun jget(url: String, vararg h: Pair<String, String>) = JSONObject(String(exec(get(url, *h), CHECK_SEC)))
     private suspend fun download(url: String) = exec(get(url))
 
     // ================= METİN =================
@@ -49,53 +47,82 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
         "mistral" to "https://api.mistral.ai/v1", "openai" to "https://api.openai.com/v1", "deepseek" to "https://api.deepseek.com/v1",
     )
 
-    /** Her çağrıyı sayar; kota/bakiye hatasında sağlayıcıyı günün sonuna kadar "bitti" işaretler. */
+    /** Her çağrıyı sayar; kota/bakiye hatasında servisi yenilenme anına kadar "bitti" işaretler. Durdurma servis hatası değildir. */
     private suspend fun <T> track(pr: Provider, block: suspend () -> T): T = try {
-        block().also { prefs.countUse(pr) }
+        withContext(Dispatchers.Default) { block() }.also { prefs.countUse(pr) } // büyük ses/görsel gövdeleri ekranı dondurmasın
+    } catch (e: CancellationException) { throw e
     } catch (e: Exception) {
         val code = (e as? HttpError)?.code ?: (e as? GeminiException)?.code ?: 0
         val full = (e as? HttpError)?.raw ?: (e as? GeminiException)?.raw ?: (e.message ?: "")
-        val hit = Limits.classify(code, full)
-        when (hit) {
-            Limits.Hit.DAY -> prefs.markExhausted(pr)
-            Limits.Hit.SHORT -> prefs.markCooldown(pr, Limits.cooldownMs((e as? HttpError)?.retryAfter, full))
+        val retry = (e as? HttpError)?.retryAfter ?: (e as? GeminiException)?.retryAfter
+        when (Limits.classify(code, full)) {
+            Limits.Hit.DAY -> prefs.markExhausted(pr, Limits.waitMs(retry, full))
+            Limits.Hit.SHORT -> prefs.markCooldown(pr, Limits.cooldownMs(retry, full))
             Limits.Hit.NONE -> {}
         }
-        prefs.setError(pr, when (hit) { Limits.Hit.DAY -> "Kota/bakiye bitti: "; Limits.Hit.SHORT -> "Kısa süreli sınır: "; else -> "" } + (e.message ?: e.javaClass.simpleName))
+        prefs.setTrouble(pr, Trouble.of(e))
         throw e
     }
 
-    suspend fun text(pr: Provider, prompt: String, json: Boolean = true): String = track(pr) { textRaw(pr, prompt, json) }
+    /** read: yanıtı okur; okunamayan yanıt da servisin hatası sayılır ve sıradaki servise geçilir. */
+    suspend fun <T> text(pr: Provider, prompt: String, json: Boolean = true, read: (String) -> T): T = track(pr) { odd { read(textRaw(pr, prompt, json)) } }
+    private inline fun <T> odd(block: () -> T): T = try { block() } catch (e: org.json.JSONException) { throw OddAnswer("yanıt okunamadı") }
     suspend fun image(pr: Provider, prompt: String, w: Int, h: Int, seed: Int): ByteArray = track(pr) { imageRaw(pr, prompt, w, h, seed) }
     suspend fun video(pr: Provider, image: ByteArray, prompt: String, aspect: String, onWait: (String) -> Unit): ByteArray =
         track(pr) { videoRaw(pr, image, prompt, aspect, onWait) }
 
     /** Gemini'ye şarkıyı dinletir (kota sayacı metinle ortak: aynı model, aynı hak). */
-    suspend fun listen(pr: Provider, mp3: ByteArray, prompt: String): String =
-        track(pr) { GeminiCloud(prefs.key(pr), http).text(prefs.model(pr), prompt, json = true, audio = mp3) }
-    /** Gemini'ye birkaç sahne görselini tek istekte gösterir. */
-    suspend fun look(pr: Provider, images: List<Pair<Int, ByteArray>>, prompt: String): String =
-        track(pr) { GeminiCloud(prefs.key(pr), http).look(prefs.model(pr), prompt, images) }
+    suspend fun <T> listen(pr: Provider, mp3: ByteArray, prompt: String, read: (String) -> T): T =
+        track(pr) { odd { read(GeminiCloud(prefs.key(pr), http).text(prefs.model(pr), prompt, json = true, audio = mp3)) } }
+
+    /** Birkaç sahne görselini tek istekte gösterir (Gemini ya da görsel okuyabilen OpenAI uyumlu servis). */
+    suspend fun <T> look(pr: Provider, images: List<Pair<Int, ByteArray>>, prompt: String, read: (String) -> T): T = track(pr) {
+        odd {
+            read(if (pr.host == "gemini") GeminiCloud(prefs.key(pr), http).look(prefs.model(pr), prompt, images) else {
+                val parts = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+                images.forEach { (id, jpg) ->
+                    val uri = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
+                    parts.put(JSONObject().put("type", "text").put("text", "Image #$id"))
+                    parts.put(JSONObject().put("type", "image_url").put("image_url", if (pr.host == "mistral") uri else JSONObject().put("url", uri)))
+                }
+                chat(pr, parts, 0.0)
+            })
+        }
+    }
+
+    /** OpenAI uyumlu sohbet uç noktası (Groq, Mistral, OpenRouter, Cloudflare, OpenAI, DeepSeek). */
+    private suspend fun chat(pr: Provider, content: Any, temperature: Double? = null): String {
+        val base = if (pr.host == "cloudflare") "https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/ai/v1" else openAiBase.getValue(pr.host)
+        val body = JSONObject().put("model", prefs.model(pr)).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        if (pr.host == "cloudflare") body.put("max_completion_tokens", 6000) // belirtilmezse yanıt yarıda kesilebiliyor
+        if (temperature != null) body.put("temperature", temperature)
+        val o = jpost("$base/chat/completions", body, "Authorization" to "Bearer ${prefs.key(pr)}", limit = TEXT_SEC)
+        return o.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").ifBlank { throw OddAnswer("boş yanıt") }
+    }
 
     private suspend fun textRaw(pr: Provider, prompt: String, json: Boolean): String {
         val key = prefs.key(pr); val model = prefs.model(pr)
-        return when (pr.id) {
+        return when (pr.host) {
             "gemini" -> GeminiCloud(key, http).text(model, prompt, json = json)
             "anthropic" -> jpost("https://api.anthropic.com/v1/messages",
                 JSONObject().put("model", model).put("max_tokens", 8000)
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt))),
-                "x-api-key" to key, "anthropic-version" to "2023-06-01")
+                "x-api-key" to key, "anthropic-version" to "2023-06-01", limit = TEXT_SEC)
                 .getJSONArray("content").let { c -> (0 until c.length()).joinToString("") { c.getJSONObject(it).optString("text") } }
-            else -> jpost(openAiBase.getValue(pr.id) + "/chat/completions",
-                JSONObject().put("model", model).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt))),
-                "Authorization" to "Bearer $key")
-                .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+            else -> chat(pr, prompt)
         }
     }
 
-    // ================= SES → KELİME ZAMANLARI (Groq Whisper) =================
+    // ================= SES → KELİME ZAMANLARI (Whisper: Groq, yedeği Cloudflare) =================
     suspend fun transcribeWords(pr: Provider, mp3: ByteArray, lang: String?): List<WordAlign.W> = track(pr) { transcribeRaw(pr, mp3, lang) }
     private suspend fun transcribeRaw(pr: Provider, mp3: ByteArray, lang: String?): List<WordAlign.W> {
+        if (pr.host == "cloudflare") {
+            val body = JSONObject().put("audio", Base64.encodeToString(mp3, Base64.NO_WRAP)).put("condition_on_previous_text", false)
+            if (lang != null) body.put("language", lang)
+            val seg = jpost("https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/ai/run/${prefs.model(pr)}", body,
+                "Authorization" to "Bearer ${prefs.key(pr)}", limit = AUDIO_SEC).getJSONObject("result").optJSONArray("segments") ?: return emptyList()
+            return (0 until seg.length()).flatMap { words(seg.getJSONObject(it).optJSONArray("words")) }
+        }
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("file", "song.mp3", mp3.toRequestBody("audio/mpeg".toMediaType()))
             .addFormDataPart("model", "whisper-large-v3-turbo")
@@ -104,11 +131,11 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
             .addFormDataPart("temperature", "0")
         if (lang != null) b.addFormDataPart("language", lang)
         val o = JSONObject(String(exec(Request.Builder().url("https://api.groq.com/openai/v1/audio/transcriptions").post(b.build())
-            .header("Authorization", "Bearer ${prefs.key(pr)}").build())))
-        val arr = o.optJSONArray("words") ?: return emptyList()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map {
-            WordAlign.W(it.optString("word"), (it.optDouble("start") * 1000).toLong(), (it.optDouble("end") * 1000).toLong())
-        }
+            .header("Authorization", "Bearer ${prefs.key(pr)}").build(), AUDIO_SEC)))
+        return words(o.optJSONArray("words"))
+    }
+    private fun words(arr: JSONArray?): List<WordAlign.W> = if (arr == null) emptyList() else (0 until arr.length()).map { arr.getJSONObject(it) }.map {
+        WordAlign.W(it.optString("word").trim(), (it.optDouble("start") * 1000).toLong(), (it.optDouble("end") * 1000).toLong())
     }
 
     // ================= GÖRSEL =================
@@ -124,16 +151,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
                 val k = minOf(1.0, 1440.0 / maxOf(w, h))
                 val q = URLEncoder.encode(prompt.take(1500), "UTF-8").replace("+", "%20")
                 val url = "https://gen.pollinations.ai/image/$q?width=${(w * k).toInt()}&height=${(h * k).toInt()}&seed=$seed&nologo=true&model=$model&referrer=sozklip"
-                exec(if (key.isNotBlank()) get(url, "Authorization" to "Bearer $key") else get(url))
-            }
-            "together" -> {
-                val (iw, ih) = if (square) 1024 to 1024 else if (land) 1344 to 768 else 768 to 1344
-                jpost("https://api.together.xyz/v1/images/generations",
-                    JSONObject().put("model", model).put("prompt", prompt).put("width", iw).put("height", ih).put("steps", 4).put("n", 1)
-                        .put("seed", seed).put("response_format", "base64"), "Authorization" to "Bearer $key")
-                    .getJSONArray("data").getJSONObject(0).let { d ->
-                        d.optString("b64_json").takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) } ?: download(d.getString("url"))
-                    }
+                exec(get(url, "Authorization" to "Bearer $key"))
             }
             "fal" -> jpost("https://fal.run/$model",
                 JSONObject().put("prompt", prompt).put("seed", seed)
@@ -149,7 +167,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
             "openai_img" -> jpost("https://api.openai.com/v1/images/generations",
                 JSONObject().put("model", model).put("prompt", prompt.take(30000)).put("n", 1)
                     .put("size", if (square) "1024x1024" else if (land) "1536x1024" else "1024x1536"),
-                "Authorization" to "Bearer $key")
+                "Authorization" to "Bearer $key", limit = 180)
                 .getJSONArray("data").getJSONObject(0).let { d ->
                     d.optString("b64_json").takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) } ?: download(d.getString("url"))
                 }
@@ -223,7 +241,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
                 "openrouter" -> jget("https://openrouter.ai/api/v1/key", b).getJSONObject("data").let { d ->
                     val f = d.optJSONObject("free_model_daily_requests")
                     listOfNotNull(f?.let { "ücretsiz model hakkı bugün ${it.optInt("remaining")}/${it.optInt("limit")}" },
-                        d.opt("limit_remaining")?.takeIf { it != JSONObject.NULL }?.let { "anahtar limiti kalan $it kredi" })
+                        d.opt("limit_remaining")?.takeIf { it != JSONObject.NULL }?.let { "harcama sınırına ${"%.2f".format(java.util.Locale("tr"), (it as? Number)?.toDouble() ?: 0.0)} $ var" })
                         .joinToString(" · ").ifBlank { "anahtar geçerli" }
                 }
                 "deepseek" -> jget("https://api.deepseek.com/user/balance", b).optJSONArray("balance_infos")?.optJSONObject(0)
@@ -231,20 +249,20 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
                 "stability" -> "bakiye ${jget("https://api.stability.ai/v1/user/balance", b).optDouble("credits")} kredi"
                 "gemini", "gemini_img" -> { jget("https://generativelanguage.googleapis.com/v1beta/models?key=$key"); "anahtar geçerli" }
                 "cloudflare" -> {
-                    val ok = runCatching { jget("https://api.cloudflare.com/client/v4/user/tokens/verify", b) }.getOrNull()
+                    val ok = try { jget("https://api.cloudflare.com/client/v4/user/tokens/verify", b) } catch (e: HttpError) { null }
                         ?: jget("https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/tokens/verify", b)
                     if (ok.optJSONObject("result")?.optString("status") == "active") "anahtar geçerli" else "anahtar etkin değil"
                 }
                 "anthropic" -> { jget("https://api.anthropic.com/v1/models", "x-api-key" to key, "anthropic-version" to "2023-06-01"); "anahtar geçerli" }
                 "replicate" -> { jget("https://api.replicate.com/v1/account", b); "anahtar geçerli" }
-                "together" -> { exec(get("https://api.together.xyz/v1/models", b)); "anahtar geçerli" }
-                "openai_img" -> { exec(get("https://api.openai.com/v1/models", b)); "anahtar geçerli" }
-                in openAiBase -> { exec(get(openAiBase.getValue(pr.id) + "/models", b)); "anahtar geçerli" }
-                "pollinations" -> if (prefs.key(pr).isBlank()) "anahtarsız deneniyor" else "anahtar girildi"
+                "openai_img" -> { exec(get("https://api.openai.com/v1/models", b), CHECK_SEC); "anahtar geçerli" }
+                in openAiBase -> { exec(get(openAiBase.getValue(pr.id) + "/models", b), CHECK_SEC); "anahtar geçerli" }
+                "pollinations" -> "anahtar girildi"
                 else -> "servis kalan hakkı göstermiyor"
             }.also { prefs.setRemote(pr, it) }
+        } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
-            ("sorgu hatası: " + (e.message ?: "")).take(120).also { prefs.setRemote(pr, it) }
+            (Trouble.of(e).let { if (it == Trouble.KEY) it.text else "durumu şu an sorulamadı" }).also { prefs.setRemote(pr, it) }
         }
     }
 }

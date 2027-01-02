@@ -37,16 +37,20 @@ Example: "my heart is broken" -> NOT a drawing of a broken heart, BUT a lonely, 
     private val shots = listOf("wide establishing shot", "medium-wide shot", "medium shot with full head in frame", "detail shot of hands", "silhouette shot", "low-angle wide shot")
 
     // ---------- zamanlama ----------
-    suspend fun alignWithCloud(cloud: GeminiCloud, model: String, audio: ByteArray, lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
+    fun alignPrompt(lines: List<LyricLine>, durationMs: Long): String {
         val numbered = lines.mapIndexed { i, l -> "$i: ${l.text}" }.joinToString("\n")
-        val prompt = """
+        return """
 Listen to this song (length ${durationMs / 1000.0} s) and find when each lyric line below is sung.
 Return ONLY a JSON array: [{"i":0,"s":12.3,"e":15.8}, ...] with start/end in seconds.
 Every line index must appear exactly once, in order, without overlap. Repeated lines (chorus) are separate entries.
 Lines:
 $numbered
 """.trimIndent()
-        val arr = JSONArray(GeminiCloud.cleanJson(cloud.text(model, prompt, json = true, audio = audio)))
+    }
+
+    /** Dinleme yanıtından satır zamanları; eksikse hata verir ki sıradaki servis denensin. */
+    fun readAlign(raw: String, lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
+        val arr = JSONArray(GeminiCloud.cleanJson(raw))
         val map = HashMap<Int, Pair<Long, Long>>()
         for (k in 0 until arr.length()) {
             val o = arr.getJSONObject(k)
@@ -124,28 +128,34 @@ Each scene below carries its [section, energy 1-10, feeling]. Low energy: stilln
     private fun timedLyrics(lines: List<LyricLine>) =
         lines.joinToString("\n") { "[${Lyrics.fmt(it.startMs)}] ${it.text}" }
 
-    suspend fun writeWithCloud(cloud: GeminiCloud, model: String, title: String, style: String, extra: String,
-                               aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan =
-        writeWithLlm({ cloud.text(model, it, json = true) }, title, style, extra, aspect, lines, scenes)
+    /** Yapay zekâ bu sahneye henüz tarif yazmadı (boş ya da hazır yedek tarif) ve sahne çizilmedi. */
+    fun needsPrompt(s: Scene, style: String, extra: String) = s.imagePath == null && (s.prompt.isBlank() || s.prompt == fallbackPrompt(s, style, extra))
 
-    /** Uzun şarkılarda çıktı kesilmesin diye sahneleri 10'arlı parçalar halinde yazdırır; ilk parça hikâye kılavuzunu (bible) belirler. */
-    suspend fun writeWithLlm(ask: suspend (String) -> String, title: String, style: String, extra: String,
-                             aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, mood: SongMood? = null): Plan {
-        var bible = ""
-        val out = ArrayList<Scene>()
-        var firstErr: Exception? = null
-        for (chunk in scenes.chunked(10)) {
-            val part = try {
-                parsePlan(ask(planPrompt(title, style, extra, aspect, lines, chunk, bible, mood)), chunk, style, extra)
-            } catch (e: Exception) {
-                if (firstErr == null) firstErr = e
-                Plan(bible, chunk.map { it.copy(prompt = fallbackPrompt(it, style, extra)) })
+    /**
+     * Tarifi eksik sahneleri 10'arlı parçalar hâlinde yazdırır; ilk parça hikâye kılavuzunu (bible) belirler, hazır kılavuz varsa o sürer.
+     * Her parça [onPart] ile hemen teslim edilir: iş durursa yazılanlar kaybolmaz. Hiçbir servis yazamazsa yedek tarif konur.
+     * Dönen sayı: yedek tarifte kalan sahneler.
+     */
+    suspend fun writeMissing(ask: suspend (String, (String) -> Plan) -> Plan, title: String, style: String, extra: String, aspect: Aspect,
+                             lines: List<LyricLine>, scenes: List<Scene>, bible0: String, mood: SongMood?, onPart: (String, List<Scene>) -> Unit): Int {
+        var bible = bible0
+        var todo = scenes.filter { needsPrompt(it, style, extra) }
+        var down = false
+        for (round in 1..2) { // ikinci tur: yanıtta atlanan ya da okunamayan sahneler
+            val left = ArrayList<Scene>()
+            for (chunk in todo.chunked(10)) {
+                val part = if (down) null else try {
+                    ask(planPrompt(title, style, extra, aspect, lines, chunk, bible, mood)) { parsePlan(it, chunk) }
+                } catch (e: Offline) { throw e } catch (e: ServicesDown) { down = true; null } catch (e: ItemFailed) { null }
+                if (part == null) { left += chunk; continue }
+                if (bible.isBlank()) bible = part.bible
+                left += part.scenes.filter { it.prompt.isBlank() }
+                onPart(bible, part.scenes.filter { it.prompt.isNotBlank() })
             }
-            if (bible.isBlank()) bible = part.bible
-            out += part.scenes
+            todo = left
         }
-        if (out.all { it.prompt == fallbackPrompt(it, style, extra) }) throw firstErr ?: Exception("istem yazılamadı")
-        return Plan(bible, out)
+        if (todo.isNotEmpty()) onPart(bible, todo.map { it.copy(prompt = fallbackPrompt(it, style, extra)) })
+        return todo.size
     }
 
     fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = "", mood: SongMood? = null): String {
@@ -175,9 +185,9 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
         return prompt
     }
 
-    /** JSON bozuk ya da kesik gelse bile tamamlanmış sahneleri kurtarır. */
-    private fun parsePlan(raw: String, scenes: List<Scene>, style: String, extra: String): Plan {
-        val byId = HashMap<Int, Pair<String, String>>()
+    /** JSON bozuk ya da kesik gelse bile tamamlanmış sahneleri kurtarır; yanıtta olmayan sahnenin tarifi boş kalır. */
+    fun parsePlan(raw: String, scenes: List<Scene>): Plan {
+        val byId = LinkedHashMap<Int, Pair<String, String>>()
         var bible = ""
         try {
             val o = JSONObject(GeminiCloud.cleanJson(raw))
@@ -192,11 +202,15 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
             }
             if (byId.isEmpty()) throw e
         }
-        return Plan(bible, scenes.map { sc ->
-            val j = byId[sc.id]
-            if (j == null || j.first.isBlank()) sc.copy(prompt = fallbackPrompt(sc, style, extra))
-            else sc.copy(prompt = j.first, motion = Motion.parse(j.second))
-        })
+        // bazı modeller sahneleri baştan numaralıyor: numaralar hiç tutmuyorsa sıraya göre eşle
+        val answers = byId.values.toList()
+        val inOrder = scenes.none { it.id in byId } && answers.size == scenes.size
+        val out = scenes.mapIndexed { k, sc ->
+            val j = if (inOrder) answers[k] else byId[sc.id]
+            if (j == null || j.first.isBlank()) sc.copy(prompt = "") else sc.copy(prompt = j.first, motion = Motion.parse(j.second))
+        }
+        if (out.all { it.prompt.isBlank() }) throw OddAnswer("sahne tarifi yok")
+        return Plan(bible, out)
     }
 
     private fun unesc(s: String) = runCatching { JSONObject("{\"v\":\"$s\"}").getString("v") }.getOrDefault(s)
@@ -228,8 +242,7 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
     /** Negatif istemi destekleyen servisler için. */
     const val NEGATIVE = "text, letters, words, typography, caption, subtitle, watermark, logo, signature, blurry, deformed hands, extra fingers"
 
-    suspend fun socialText(ask: suspend (String) -> String, title: String, lines: List<LyricLine>): String? {
-        val p = """
+    fun socialPrompt(title: String, lines: List<LyricLine>): String = """
 Bir müzik klibi için YouTube, TikTok ve Instagram'da paylaşım metni yaz (Türkçe).
 Şarkı: "$title". Sözler: ${lines.joinToString(" / ") { it.text }.take(1200)}
 Biçim:
@@ -237,6 +250,4 @@ Başlık: (en fazla 70 karakter, merak uyandıran)
 Açıklama: (2-3 cümle, duygusal)
 Etiketler: (12 hashtag, Türkçe ve İngilizce karışık)
 """.trimIndent()
-        return runCatching { ask(p) }.getOrNull()
-    }
 }

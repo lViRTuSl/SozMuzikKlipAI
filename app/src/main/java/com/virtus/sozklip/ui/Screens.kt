@@ -61,7 +61,7 @@ fun App(vm: AppViewModel) {
     // uzun iş sürerken ekran kapanmasın
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(vm.busy) { view.keepScreenOn = vm.busy; onDispose { view.keepScreenOn = false } }
-    vm.goBack = { target -> if (vm.running && vm.busy) leave = target else vm.screen = target }
+    vm.goBack = { target -> if (vm.running) leave = target else vm.screen = target }
     val back = before(vm)
     Box(Modifier.fillMaxSize().background(BgGradient).systemBarsPadding().imePadding()) {
         // koyu arka planda yazılar siyah kalmasın
@@ -101,7 +101,7 @@ fun App(vm: AppViewModel) {
     vm.error?.let { msg ->
         AlertDialog(onDismissRequest = { vm.error = null }, confirmButton = { TextButton({ vm.error = null }) { Text("Tamam") } },
             dismissButton = { if ("Ayarlar" in msg && !settings) TextButton({ vm.error = null; settings = true }) { Text("Ayarları aç") } },
-            title = { Text("Bir sorun var") }, text = { Text(msg) })
+            title = { Text("Bir sorun var") }, text = { Text(msg, Modifier.verticalScroll(rememberScrollState())) })
     }
 }
 
@@ -185,7 +185,7 @@ private fun StartScreen(vm: AppViewModel, openSettings: () -> Unit) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000)))))
             Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
                 Text("Son projeye dön", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
-                Text(if (vm.busy) vm.stage else "${vm.projectTitle.ifBlank { "Klip" }} · ${vm.scenes.size} sahne", color = Color(0xFFE6DDF0), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (vm.busy) vm.stage else "${vm.projectTitle.ifBlank { "Klip" }} · " + (if (vm.scenes.isEmpty() || vm.scenes.any { it.imagePath == null }) "yarım kaldı, sürdürebilirsin" else "${vm.scenes.size} sahne"), color = Color(0xFFE6DDF0), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(BrandGradient).clickable(enabled = !vm.busy) { vm.newClip() }.padding(20.dp),
@@ -338,8 +338,8 @@ private fun ScenesStep(vm: AppViewModel, open: (Int) -> Unit) {
     val missing = vm.scenes.count { it.imagePath == null }
     val failed = vm.scenes.count { it.status == SceneStatus.FAILED && it.imagePath != null }
     val waiting = vm.scenes.count { !it.approved }
-    // zamanlama ya da sahne yazımı bitmeden durdurulduysa tamamlanacak bir şey yoktur, baştan başlanır
-    val unplanned = vm.scenes.all { it.prompt.isBlank() }
+    // zamanlama ya da sahne yazımı bitmeden durdu: aynı düğme o adımdan sürdürür
+    val unplanned = vm.scenes.isEmpty() || vm.scenes.all { it.prompt.isBlank() }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -365,10 +365,10 @@ private fun ScenesStep(vm: AppViewModel, open: (Int) -> Unit) {
                 }
                 LinearProgressIndicator({ vm.progress }, Modifier.fillMaxWidth().height(8.dp).clip(CircleShape))
             } else {
-                if (failed > 0) TextButton({ vm.retryFailed() }, Modifier.fillMaxWidth()) { Text("$failed sahne yenilenemedi, yeniden dene") }
+                if (failed > 0) TextButton({ vm.continueWork() }, Modifier.fillMaxWidth()) { Text("$failed sahne yenilenemedi, yeniden dene") }
                 when {
-                    unplanned -> GradientButton("Baştan başla", icon = Icons.Filled.Refresh) { vm.buildScenes() }
-                    missing > 0 -> GradientButton("Eksik sahneleri tamamla ($missing)", icon = Icons.Filled.Refresh) { vm.retryFailed() }
+                    unplanned -> GradientButton("Kaldığı yerden sürdür", icon = Icons.Filled.PlayArrow) { vm.continueWork() }
+                    missing > 0 -> GradientButton("Eksik sahneleri tamamla ($missing)", icon = Icons.Filled.Refresh) { vm.continueWork() }
                     waiting > 0 -> GradientButton(if (waiting == vm.scenes.size) "Hepsini onayla" else "Kalanları onayla ($waiting)", icon = Icons.Filled.DoneAll) { vm.approveAll() }
                     else -> GradientButton("Videoyu oluştur", icon = Icons.Filled.Movie) { vm.render() }
                 }

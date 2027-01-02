@@ -25,13 +25,16 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+/** Sesi doğrudan isteğe koyan servislerde sınır: 20 MB (base64 ile büyür). */
+private const val AUDIO_MAX = 14_000_000
+
 /** START: "devam et / yeni klip" seçimi (kayıtlı proje varsa). Sonrası dört adım: Şarkı, Tarz, Sahneler, Video. */
 enum class Screen { START, HOME, STYLE, SCENES, EXPORT }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     val prefs = Prefs(app)
-    private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(15, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
     val ai = CloudAi(http, prefs)
     var quotaTick by mutableStateOf(0)
     val updater = com.virtus.sozklip.update.Updater(app, http)
@@ -39,14 +42,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ana ekrandaki servis listesi için: kalan hak / anahtar durumu sorgusu. */
     fun checkQuotas() = viewModelScope.launch {
-        Providers.all.filter { prefs.on(it) && (!it.needsKey || prefs.key(it).isNotBlank()) }
+        Providers.all.filter { prefs.usable(it) }
             .map { pr -> async { ai.check(pr) } }.awaitAll()
         quotaTick++
     }
-    fun toggle(pr: Provider, on: Boolean) { prefs.setOn(pr, on); if (on) prefs.clearExhausted(pr); quotaTick++ }
+    fun toggle(pr: Provider, on: Boolean) { prefs.setOn(pr, on); if (on) (Providers.helpers.filter { it.host == pr.id } + pr).forEach { prefs.forget(it) }; quotaTick++ }
     /** Görünen klasöre yazma ve silme sırayla yapılır. */
     private val disk = Dispatchers.IO.limitedParallelism(1)
-    private val images = ImageGen(ai, prefs) { notice = it }
+    private val saver = Dispatchers.IO.limitedParallelism(1)
+    private val images = ImageGen(ai, prefs, ::pass)
     private val work = File(app.filesDir, "work").apply { mkdirs() }
     private val projectFile get() = File(work, "project.json")
     private var saveJob: Job? = null
@@ -61,7 +65,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var aspect by mutableStateOf(Aspect.LANDSCAPE)
     var karaoke by mutableStateOf(true)
     var scenes by mutableStateOf(listOf<Scene>())
-    var busy by mutableStateOf(false)
+    /** Bir iş sürüyor mu. Yalnız [runner] değiştirir; ekrandaki "Hazırlanıyor / Yarım kaldı" ve "Durdur" buna bakar. */
+    var busy by mutableStateOf(false); private set
+    /** Süren iş kullanıcının durdurabileceği uzun bir iş mi (üretim, video)? */
+    var running by mutableStateOf(false); private set
     var stage by mutableStateOf("")
     var progress by mutableStateOf(0f)
     var error by mutableStateOf<String?>(null)
@@ -71,11 +78,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Bir servis hata verip sıradakine geçildiğinde kısa bilgi. */
     var notice by mutableStateOf<String?>(null)
 
+    /** Servis değişimi ve bekleme gibi, iş bitince anlamını yitiren bilgi. */
+    private var passing: String? = null
+    private fun pass(s: String) { passing = s; notice = s }
+
     private var lines: List<LyricLine> = emptyList()
     private var analysis: AudioTools.Analysis? = null
     private var bible = ""
     private var mood: SongMood? = null
-    private var job: Job? = null
+    private var socialJob: Job? = null
+    /** Sözlerin zamanlaması bitti mi (yarıda kalan iş buradan sürer). */
+    private var timed = false
+    private var runStart = 0L
+    private val runner = WorkRunner(viewModelScope, onChange = { on ->
+        busy = on
+        if (!on) {
+            running = false; stage = ""; if (notice == passing) notice = null
+            scenes.settled().let { if (it !== scenes) { scenes = it; persist() } }
+        }
+    }, onError = { error = plain(it) })
+    private val writers = Failover({ prefs.ready(Providers.writing) }, { prefs.cooling(Providers.writing) }, ::pass)
     private val songFile get() = File(work, "song.mp3")
     /** Yeni seçilen şarkı burada bekler; "Klibi hazırla"ya basılınca song.mp3 olur, o ana kadar son proje bozulmaz. */
     private val nextSong get() = File(work, "next.mp3")
@@ -85,13 +107,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var projectTitle by mutableStateOf("")
     private val style get() = STYLES[styleIdx].desc
     private val gemini get() = Providers.byId("gemini")
-    /** Zamanlama (sesi dinleme) yalnız Gemini ile yapılabilir. */
+    /** Dönülebilecek kayıtlı bir proje var (sahneleri henüz hazır olmasa da). */
     var canResume by mutableStateOf(false)
     private var opened: List<Any> = emptyList()
 
     init {
-        viewModelScope.launch { snapshotFlow { busy }.collect { if (it) WorkService.start(ctx, stage.ifBlank { "Klip hazırlanıyor…" }) else WorkService.stop(ctx) } }
-        viewModelScope.launch { snapshotFlow { stage to (progress * 100).toInt() }.collect { (t, p) -> if (busy && t.isNotBlank()) WorkService.update(ctx, t, p) } }
+        viewModelScope.launch { snapshotFlow { running }.collect { if (it) WorkService.start(ctx, stage.ifBlank { "Klip hazırlanıyor…" }) else WorkService.stop(ctx) } }
+        viewModelScope.launch { snapshotFlow { stage to (progress * 100).toInt() }.collect { (t, p) -> if (running && t.isNotBlank()) WorkService.update(ctx, t, p) } }
         nextSong.delete()
         restore()
         if (canResume) screen = Screen.START
@@ -111,20 +133,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         songName = snap.songName; songTitle = snap.songTitle; songDurationMs = snap.durationMs; lyricsText = snap.lyricsText
         extraPrompt = snap.extraPrompt; styleIdx = snap.styleIdx.coerceIn(0, STYLES.lastIndex); aspect = snap.aspect; karaoke = snap.karaoke
         bible = snap.bible; engineInfo = snap.engineInfo; lines = snap.lines; mood = snap.mood
-        scenes = snap.scenes.map { sc -> if (sc.imagePath != null && !File(sc.imagePath).exists()) sc.copy(imagePath = null, status = SceneStatus.FAILED, error = "görsel dosyası yok") else sc }
-        canResume = scenes.isNotEmpty()
-        viewModelScope.launch {
-            busy = true; stage = "Son proje açılıyor…"
+        scenes = snap.scenes.map { sc -> if (sc.imagePath != null && !File(sc.imagePath).exists()) sc.copy(imagePath = null, status = SceneStatus.PENDING, error = null, approved = false) else sc }
+        timed = snap.timed; canResume = true
+        runner.start {
+            stage = "Son proje açılıyor…"
             try { analysis = withContext(Dispatchers.Default) { AudioTools.analyze(songFile.path) }; songDurationMs = analysis!!.durationMs }
-            catch (e: Exception) { canResume = false; songName = ""; songDurationMs = 0; screen = Screen.HOME } finally { busy = false; stage = "" }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { canResume = false; songName = ""; songDurationMs = 0; screen = Screen.HOME }
         }
     }
 
     private fun persist() {
-        if (scenes.isEmpty()) return
-        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes, mood)
+        if (!canResume || fresh) return
+        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes, mood, timed)
         saveJob?.cancel()
-        saveJob = viewModelScope.launch(Dispatchers.IO) {
+        saveJob = viewModelScope.launch(saver) {
             delay(700)
             runCatching { val t = File(work, "project.tmp"); t.writeText(ProjectJson.write(snap)); t.renameTo(projectFile) }
         }
@@ -132,7 +154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Kayıtlı projenin sahnelerine döner; arada yeni şarkı seçildiyse girişleri projeden geri yükler. */
     fun resume() {
-        if (scenes.isEmpty() || busy) return
+        if (!canResume || busy) return
         if (fresh) { nextSong.delete(); restore(); if (fresh) { canResume = false; return } }
         if (canResume) screen = Screen.SCENES
     }
@@ -163,23 +185,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Aynı anda tek iş: süren iş varken yenisi başlamaz, hepsi "Durdur" ile iptal edilir. */
-    private fun launchWork(block: suspend CoroutineScope.() -> Unit) {
-        if (job?.isActive == true) { notice = "Önce süren iş bitsin ya da durdur"; return }
-        job = viewModelScope.launch {
-            busy = true; error = null
-            try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } finally { busy = false; stage = "" }
-        }
+    /** Aynı anda tek iş: süren iş varken yenisi başlamaz; durdurulan iş kapanmadan yenisi araya girmez. */
+    private fun launchWork(long: Boolean = true, block: suspend CoroutineScope.() -> Unit): Boolean {
+        if (busy) { notice = "Önce süren iş bitsin ya da durdur"; return false }
+        error = null; notice = null; progress = 0f; running = long
+        return runner.start(block)
     }
+
+    fun cancel() {
+        if (!busy) return
+        val what = running
+        runner.stop()
+        if (what) notice = "Durduruldu. Hazır olanlar duruyor, kaldığı yerden sürdürebilirsin."
+    }
+
+    /** Hatanın ekranda gösterilecek düz Türkçe karşılığı. */
+    private fun plain(e: Throwable): String = when (e) {
+        is Tell -> e.message!!
+        is ServicesDown -> e.message!!
+        is OutOfMemoryError -> "Telefonun belleği yetmedi. Açık uygulamaları kapatıp yeniden dene."
+        else -> if (generateSequence(e) { it.cause }.any { "ENOSPC" in it.message.orEmpty() }) "Telefonda yer kalmadı. Yer açıp yeniden dene."
+            else "Beklenmeyen bir sorun oldu. Yeniden dene; hazır olanlar duruyor."
+    }
+
+    /** Zincirdeki açık servislerin tek tek durumu (neden çalışmadıkları). */
+    private fun explain(chain: List<Provider>): String = chain.filter { prefs.on(it) }.joinToString("\n") { pr ->
+        "• ${pr.name}: " + if (!prefs.usable(pr)) "anahtar girilmemiş" else prefs.problem(pr) ?: "hazır"
+    }.ifBlank { "• Açık servis yok" }
 
     /** Servislerin tek satırlık durumu; ikinci değer kullanıcının bir şey yapması gerektiğini söyler. */
     fun aiStatus(): Pair<String, Boolean> {
         val cf = Providers.byId("cloudflare")
         return when {
-            prefs.active(Kind.IMAGE).isEmpty() -> "Görsel servisi yok ya da hakkı doldu, ayarlamak için dokun" to true
-            !prefs.usable(cf) && prefs.active(Kind.IMAGE).all { it.id == "pollinations" && prefs.key(it).isBlank() } ->
-                "Görseller için ücretsiz Cloudflare anahtarını ekle" to true
-            Providers.all.none { it.kind == Kind.TEXT && prefs.usable(it) } -> "Ücretsiz Gemini anahtarını ekle, sahneler sözlerin anlamına göre yazılsın" to true
+            !prefs.usable(cf) && prefs.active(Kind.IMAGE).isEmpty() -> "Görseller için ücretsiz Cloudflare anahtarını ekle" to true
+            prefs.active(Kind.IMAGE).isEmpty() -> "Görsel servislerinin hakkı şimdilik dolu, ayrıntı için dokun" to true
+            !prefs.usable(gemini) -> "Ücretsiz Gemini anahtarını ekle, sahneler sözlerin anlamına göre yazılsın" to true
             prefs.active(Kind.TEXT).isEmpty() -> "Metin servislerinin hakkı şimdilik dolu, sahneler basit yazılır" to true
             prefs.usable(cf) && !prefs.exhausted(cf) -> "Yapay zekâ hazır · bugün ~${(170 - prefs.usedToday(cf)).coerceAtLeast(0)} görsel hakkı" to false
             else -> "Yapay zekâ hazır" to false
@@ -191,7 +231,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (songDurationMs <= 0) return null
         val n = (songDurationMs / 6500).toInt().coerceAtLeast(1)
         val img = prefs.active(Kind.IMAGE).firstOrNull() ?: return "Etkin görsel servisi yok; Ayarlar'dan birini aç"
-        val perImg = if (img.id == "pollinations" && prefs.key(img).isBlank()) 17 else 8
+        val perImg = 4 // aynı anda birkaç sahne çizilir
         val vid = prefs.active(Kind.VIDEO).firstOrNull()
         val sec = n * perImg + (if (vid != null) n * 90 else 0) + songDurationMs / 1000 + 40
         val parts = mutableListOf("Yaklaşık $n sahne", "${(sec + 59) / 60} dk")
@@ -203,42 +243,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return parts.joinToString(" · ")
     }
 
-    private fun cloud(): GeminiCloud? = gemini.takeIf { prefs.usable(it) }?.let { GeminiCloud(prefs.key(it), http) }
-
-    /** Etkin metin sağlayıcılarını sırayla dener. */
-    private suspend fun askText(prompt: String, json: Boolean = true): Pair<String, String> {
-        var last: Exception? = null
-        for (round in 0..1) {
-            var failed: String? = null
-            for (pr in prefs.active(Kind.TEXT)) {
-                failed?.let { notice = "$it; ${pr.name} kullanılıyor" }
-                try { return ai.text(pr, prompt, json) to pr.name } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    last = e; failed = "${pr.name} hata verdi (${e.message?.take(60)})"
-                }
-            }
-            // hepsi dakikalık sınıra takıldıysa kısa bekleyip bir kez daha dene
-            val next = prefs.coolingDown(Kind.TEXT).minOfOrNull { prefs.exhaustedUntil(it) } ?: break
-            val ms = (next - System.currentTimeMillis()).coerceIn(1_000, 120_000)
-            notice = "Metin servisleri dakikalık sınırda; ${ms / 1000} sn bekleniyor"
-            delay(ms + 500)
-        }
-        throw last ?: Exception("etkin metin servisi yok")
-    }
+    /** Yazıyı çalışan ilk metin servisine yazdırır; okunamayan yanıtta da sıradakine geçer. */
+    private suspend fun <T> askText(prompt: String, read: (String) -> T): Pair<T, String> =
+        writers.run(120_000) { pr -> ai.text(pr, prompt, read = read) }.let { it.first to it.second.name }
 
     // ---------- girişler ----------
-    fun pickSong(uri: Uri) = viewModelScope.launch {
-        if (busy) return@launch
-        error = null; busy = true; stage = "Şarkı analiz ediliyor…"
-        fresh = true; analysis = null; songDurationMs = 0
-        try {
-            withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(uri)!!.use { i -> nextSong.outputStream().use { i.copyTo(it) } }
+    fun pickSong(uri: Uri) {
+        if (busy) return
+        launchWork(long = false) {
+            stage = "Şarkı analiz ediliyor…"
+            fresh = true; analysis = null; songDurationMs = 0
+            try {
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)!!.use { i -> nextSong.outputStream().use { i.copyTo(it) } }
+                }
+                songName = queryName(uri) ?: "şarkı.mp3"
+                songTitle = songName.substringBeforeLast('.').replace('_', ' ')
+                analysis = withContext(Dispatchers.Default) { AudioTools.analyze(nextSong.path) }
+                songDurationMs = analysis!!.durationMs
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                songName = ""; songTitle = ""; throw Tell("Bu ses dosyası okunamadı. Başka bir MP3 seç.")
             }
-            songName = queryName(uri) ?: "şarkı.mp3"
-            songTitle = songName.substringBeforeLast('.').replace('_', ' ')
-            analysis = withContext(Dispatchers.Default) { AudioTools.analyze(nextSong.path) }
-            songDurationMs = analysis!!.durationMs
-        } catch (e: Exception) { songName = ""; songTitle = ""; error = "Ses dosyası okunamadı: ${e.message}" } finally { busy = false; stage = "" }
+        }
     }
 
     fun loadLyricsFile(uri: Uri) = viewModelScope.launch {
@@ -249,126 +275,156 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else null
     }
 
-    /** Sözleri şarkıya oturtur: 1) Groq Whisper kelime zamanları + hizalama, 2) Gemini sesi dinleyerek, 3) tahmini yayma. */
-    private suspend fun alignAuto(parsed: List<LyricLine>, durationMs: Long, cl: GeminiCloud?): List<LyricLine> {
-        val groq = Providers.byId("groq"); val stt = Providers.whisper
+    /** Sözleri şarkıya oturtur: 1) Whisper kelime zamanları (Groq, yedeği Cloudflare) + hizalama, 2) Gemini sesi dinleyerek, 3) tahmini yayma. */
+    private suspend fun alignAuto(parsed: List<LyricLine>, durationMs: Long): List<LyricLine> {
         val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
-        if (prefs.usable(groq) && !prefs.exhausted(stt) && bytes.size < 25_000_000) {
-            stage = "Şarkıdaki sözler dinleniyor (Whisper, kelime kelime)…"
-            try {
-                val tr = parsed.any { l -> l.text.any { it in "çğıöşüÇĞİÖŞÜ" } }
-                val heard = ai.transcribeWords(stt, bytes, if (tr) "tr" else null)
-                WordAlign.align(parsed, heard, durationMs)?.let { engineInfo = "Zamanlama: Whisper (kelime kelime)"; return it }
-                engineInfo = "Zamanlama: Whisper sözleri yeterince eşleştiremedi"
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { engineInfo = "Zamanlama: Whisper olmadı (${e.message?.take(50)})" }
-        }
-        if (cl != null) {
+        val tr = parsed.any { l -> l.text.any { it in "çğıöşüÇĞİÖŞÜ" } }
+        stage = "Şarkıdaki sözler dinleniyor…"
+        extra(Providers.hearing.filter { bytes.size <= if (it.host == "groq") 25_000_000 else 12_000_000 }) { pr -> ai.transcribeWords(pr, bytes, if (tr) "tr" else null) }
+            ?.let { (heard, pr) ->
+                withContext(Dispatchers.Default) { WordAlign.align(parsed, heard, durationMs) }?.let { engineInfo = "Zamanlama: ${pr.name} (kelime kelime)"; return it }
+            }
+        if (bytes.size <= AUDIO_MAX) {
             stage = "Gemini şarkıyı dinleyip sözleri zamanlıyor…"
-            try {
-                return Planner.alignWithCloud(cl, prefs.model(gemini), bytes, parsed, durationMs).also { engineInfo = "Zamanlama: Gemini (ses)" }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { engineInfo = "Zamanlama: tahmini (${e.message?.take(60)})" }
-        } else if (!engineInfo.startsWith("Zamanlama: Whisper")) engineInfo = "Zamanlama: tahmini (Groq ya da Gemini anahtarıyla kesinleşir)"
+            extra(Providers.listening) { pr -> ai.listen(pr, bytes, Planner.alignPrompt(parsed, durationMs)) { Planner.readAlign(it, parsed, durationMs) } }
+                ?.let { engineInfo = "Zamanlama: ${it.second.name} (ses)"; return it.first }
+        }
+        engineInfo = "Zamanlama: tahmini (dinleme servisleri şu an yanıt vermedi)"
         return Lyrics.distribute(parsed, durationMs)
     }
 
-    /** Gemini'ye bağlı ek adımlar (dinleme, denetim) için: hak yoksa ya da hata olursa null döner, klip üretimi durmaz. */
-    private suspend fun <T> optionalGemini(what: String, block: suspend (Provider) -> T): T? {
-        if (!prefs.usable(gemini)) return null
-        for (attempt in 0..1) {
-            val wait = prefs.exhaustedUntil(gemini) - System.currentTimeMillis()
-            if (wait > 90_000) { notice = "$what atlandı: Gemini hakkı şimdilik dolu"; return null }
-            if (wait > 0) delay(wait + 500)
-            try { return block(gemini) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                val temporary = prefs.exhausted(gemini) || e is java.io.IOException || (e as? GeminiException)?.code in 500..599
-                if (attempt == 1 || !temporary) { notice = "$what atlandı (${e.message?.take(60)})"; return null }
-                delay(4000)
-            }
-        }
-        return null
-    }
+    /** Klibin onsuz da tamamlanabildiği adımlar (dinleme, denetim): kısa bekler, olmazsa null döner, üretimi durdurmaz. */
+    private suspend fun <T> extra(chain: List<Provider>, block: suspend (Provider) -> T): Pair<T, Provider>? =
+        try { Failover({ prefs.ready(chain) }, { prefs.cooling(chain) }, ::pass, strikeLimit = 1).run(45_000, { !it.paid }, block) }
+        catch (e: Offline) { throw e } catch (e: ServicesDown) { null } catch (e: ItemFailed) { null }
 
     /** Şarkıyı Gemini'ye bir kez dinletir; aynı MP3 için sonuç projede saklanır, yeniden istek gitmez. */
     private suspend fun listenSong(an: AudioTools.Analysis): SongMood? {
         val size = songFile.length()
         mood?.takeIf { it.songBytes == size }?.let { return it }
-        if (!prefs.usable(gemini)) return null
-        if (size > 14_000_000) { notice = "Şarkı dinleme atlandı: dosya 14 MB'tan büyük"; return null } // istek sınırı 20 MB (base64 ile büyür)
+        if (size > AUDIO_MAX || Providers.listening.all { prefs.failedSince(it, runStart) }) return null // az önce zamanlamada yanıt vermediyse bekletme
         stage = "Gemini şarkıyı dinliyor: duygu, tempo, nakarat…"
         val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
-        return optionalGemini("Şarkı dinleme") { pr ->
-            SongMood.read(org.json.JSONObject(GeminiCloud.cleanJson(ai.listen(pr, bytes, Planner.listenPrompt(an.durationMs, an.bpm)))), an.durationMs)
-                ?: throw Exception("anlaşılır yanıt gelmedi")
-        }?.copy(songBytes = size)
+        return extra(Providers.listening) { pr ->
+            ai.listen(pr, bytes, Planner.listenPrompt(an.durationMs, an.bpm)) {
+                SongMood.read(org.json.JSONObject(GeminiCloud.cleanJson(it)), an.durationMs) ?: throw OddAnswer("duygu bilgisi yok")
+            }
+        }?.first?.copy(songBytes = size)
     }
 
     // ---------- sahneleri oluştur ----------
+    /** Yeni klip: eski projenin dosyaları silinir, üretim baştan başlar. */
     fun buildScenes() {
-        val an = analysis ?: run { error = "Önce MP3 seç"; return }
-        job?.cancel()
-        job = viewModelScope.launch {
-            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""; notice = null; bible = ""; outputUri = null
+        if (analysis == null) { error = "Önce MP3 seç"; return }
+        launchWork {
+            screen = Screen.SCENES; outputUri = null; stage = "Hazırlanıyor…"
+            canResume = false; saveJob?.cancelAndJoin()
             withContext(Dispatchers.IO) {
                 if (nextSong.exists()) { songFile.delete(); nextSong.renameTo(songFile) }
                 cleanWork()
             }
-            fresh = false; projectTitle = songTitle
-            canResume = false
-            try {
-                val cl = cloud()
-                val parsed = Lyrics.parse(lyricsText)
-                // 1) zamanlama
-                lines = when {
-                    parsed.isEmpty() -> emptyList()
-                    parsed.first().startMs >= 0 -> parsed.also { engineInfo = "Zamanlama: LRC" }
-                    else -> alignAuto(parsed, an.durationMs, cl)
-                }
-                // 2) şarkının duygusu, temposu ve bölümleri (olmazsa atlanır), sonra ritme oturan sahneler
-                mood = listenSong(an)
-                if (mood != null) engineInfo += " · Gemini şarkıyı dinledi"
-                stage = "Sahneler ritme göre bölünüyor…"
-                var sc = Planner.segment(lines, an.durationMs, an.beatsMs)
-                scenes = sc
-                // 3) yönetmen promptları: etkin metin servisleri sırayla (Gemini → Groq → …), olmazsa yedek
-                stage = "Sözlerin anlamı ve duygusu sahnelere çevriliyor…"
-                val plan = try {
-                    var who = ""
-                    Planner.writeWithLlm({ p -> askText(p).let { who = it.second; it.first } }, songTitle, style, extraPrompt, aspect, lines, sc, mood)
-                        .also { engineInfo += " · Metin: $who" }
-                } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    engineInfo += " · Metin: yedek (${e.message?.take(60)})"
-                    Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
-                }
-                bible = plan.bible; sc = plan.scenes; scenes = sc; persist(); canResume = true
-                // 4) görseller
-                generateImages(sc.map { it.id })
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { error = e.message } finally { busy = false; stage = "" }
+            scenes = emptyList(); lines = emptyList(); timed = false; bible = ""; engineInfo = ""
+            fresh = false; projectTitle = songTitle; canResume = true; persist()
+            produce()
         }
     }
 
-    private suspend fun generateImages(ids: List<Int>, retriesLeft: Int = 1, withVideo: Boolean = true, audit: Boolean = true): Unit = coroutineScope {
-        images.reset()
-        var down: String? = null; var done = 0
-        for (id in ids) {
-            if (down != null) { update(id) { it.copy(status = SceneStatus.FAILED, error = "atlandı") }; continue }
-            stage = "Sahne ${done + 1}/${ids.size} görseli üretiliyor…"
-            val s = scenes.firstOrNull { it.id == id } ?: continue
-            if (s.userPhoto) { done++; continue }
-            update(id) { it.copy(status = SceneStatus.WORKING, error = null) }
-            try {
-                makeImage(s, s.prompt, seed = 1000 + id)
-            } catch (e: CancellationException) { throw e
-            } catch (e: ProviderDown) {
-                down = e.message; update(id) { it.copy(status = SceneStatus.FAILED, error = "servis yok") }
-            } catch (e: Exception) {
-                update(id) { it.copy(status = SceneStatus.FAILED, error = e.message) }
+    /** Yarıda kalan üretimi kaldığı adımdan sürdürür: eksik zamanlama, tarif ve görseller tamamlanır, hazır olanlara dokunulmaz. */
+    fun continueWork() { launchWork { screen = Screen.SCENES; produce() } }
+
+    /**
+     * Üretimin tamamı. Her adım yalnız eksik olanı yapar ve sonucu hemen kaydeder; bu yüzden nerede durursa dursun
+     * (Durdur, kota, internet, uygulamanın kapanması) yeniden çağrılınca kaldığı yerden sürer.
+     */
+    private suspend fun produce() {
+        val an = analysis ?: throw Tell("Şarkı dosyası açılamadı. Şarkını yeniden seç.")
+        prefs.secondChance(); writers.reset(); runStart = System.currentTimeMillis()
+        // 1) sözlerin zamanı
+        if (!timed) {
+            val parsed = Lyrics.parse(lyricsText)
+            lines = when {
+                parsed.isEmpty() -> emptyList()
+                parsed.first().startMs >= 0 -> parsed.also { engineInfo = "Zamanlama: LRC" }
+                else -> alignAuto(parsed, an.durationMs)
             }
-            done++; progress = done / ids.size.toFloat()
+            timed = true; persist()
         }
-        down?.let { error = "${it.replace(Regex("https?://\\S+"), "").take(180)}\n\nAyarlar'dan bir görsel servisi etkinleştirip \"Eksik sahneleri tamamla\"ya bas."; return@coroutineScope }
-        val again = RetryPolicy.targets(scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }, retriesLeft)
-        if (again.isNotEmpty()) { stage = "Başarısız sahneler bir kez daha deneniyor…"; generateImages(again, retriesLeft - 1, withVideo = false) }
-        if (withVideo) { if (audit) auditImages(); makeVideos(ids) }
+        // 2) şarkının duygusu ve bölümleri (olmazsa atlanır), sonra ritme oturan sahneler
+        val blank = scenes.isEmpty() || scenes.any { Planner.needsPrompt(it, style, extraPrompt) }
+        if (blank && mood?.songBytes != songFile.length()) {
+            mood = listenSong(an)
+            if (mood != null) note("Gemini şarkıyı dinledi")
+        }
+        if (scenes.isEmpty()) scenes = Planner.segment(lines, an.durationMs, an.beatsMs)
+        persist()
+        // 3) sahne tarifleri, 4) görseller, 5) denetim ve isteğe bağlı videolar
+        writePrompts()
+        drawImages(scenes.filter { it.imagePath == null || it.status == SceneStatus.FAILED }.map { it.id })
+        auditImages()
+        makeVideos(scenes.filter { !it.userPhoto && !it.approved }.map { it.id })
+    }
+
+    private fun note(s: String) { engineInfo = (engineInfo.split(" · ").filter { it.isNotBlank() && it.substringBefore(':') != s.substringBefore(':') } + s).joinToString(" · ") }
+
+    /** Tarifi olmayan sahneleri yazdırır; her parça gelince ekrana ve kayda işlenir. */
+    private suspend fun writePrompts() {
+        val all = scenes.count { Planner.needsPrompt(it, style, extraPrompt) }
+        if (all == 0) return
+        val who = LinkedHashSet<String>(); var done = 0
+        stage = "Sözlerin duygusu sahnelere çevriliyor (0/$all)…"
+        val plain = Planner.writeMissing({ p, read -> askText(p, read).let { who += it.second; it.first } },
+            songTitle, style, extraPrompt, aspect, lines, scenes, bible, mood) { b, part ->
+            bible = b; done += part.size
+            stage = "Sözlerin duygusu sahnelere çevriliyor (${done.coerceAtMost(all)}/$all)…"
+            val by = part.associateBy { it.id }
+            scenes = scenes.map { s -> by[s.id]?.let { s.copy(prompt = it.prompt, motion = it.motion) } ?: s }
+            persist()
+        }
+        if (who.isNotEmpty()) note("Metin: ${who.joinToString(", ")}")
+        if (plain > 0) { note("Yedek tarif: $plain sahne"); notice = "$plain sahne basit tarifle çiziliyor: metin servisleri şu an yanıt vermedi" }
+    }
+
+    /** Görselleri birkaç koldan çizer. Aksayan sahneler kısa aradan sonra bir kez daha, sade tarifle denenir; servis kalmadıysa nedenini söyleyip durur. */
+    private suspend fun drawImages(ids: List<Int>) {
+        var left = ids.filter { id -> scenes.any { it.id == id && !(it.userPhoto && it.imagePath != null) } }
+        val total = left.size
+        if (total == 0) return
+        var done = 0
+        for (round in 0..1) {
+            images.reset()
+            val queue = ArrayDeque(left); val failed = mutableListOf<Int>(); var down: ServicesDown? = null
+            stage = "Sahneler çiziliyor ($done/$total)…"
+            coroutineScope {
+                repeat(ImageGen.PARALLEL) {
+                    launch {
+                        while (down == null) {
+                            val id = queue.removeFirstOrNull() ?: break
+                            val s = scenes.firstOrNull { it.id == id } ?: continue
+                            update(id) { it.copy(status = SceneStatus.WORKING, error = null) }
+                            try {
+                                // geri çevrilen tarif ikinci turda sade tarifle denenir
+                                makeImage(s, if (round == 1 && s.error == Trouble.REFUSED.text) Planner.fallbackPrompt(s, style, extraPrompt) else s.prompt, seed = 1000 + id + round * 31)
+                                done++; progress = done / total.toFloat(); stage = "Sahneler çiziliyor ($done/$total)…"
+                            } catch (e: CancellationException) { throw e
+                            } catch (e: ServicesDown) {
+                                down = e; failed += id; update(id) { it.copy(status = if (it.imagePath != null) SceneStatus.FAILED else SceneStatus.PENDING) }
+                            } catch (e: Exception) {
+                                failed += id; update(id) { it.copy(status = SceneStatus.FAILED, error = if (e is ItemFailed) e.trouble.text else "çizilemedi") }
+                            }
+                        }
+                    }
+                }
+            }
+            left = (failed + queue).sorted()
+            if (left.isEmpty()) return
+            val gone: ServicesDown? = down
+            if (gone is Offline) throw gone
+            if (gone != null && (round == 1 || !gone.temporary || prefs.active(Kind.IMAGE).isEmpty()))
+                throw ServicesDown("Kalan ${left.size} sahne için şu an çalışan görsel servisi yok.\n\n${explain(Providers.drawing)}\n\n" +
+                    "Hazır sahneler duruyor. Servis açılınca \"Eksik sahneleri tamamla\"ya bas ya da Ayarlar'dan başka bir servis ekle.", false)
+            if (round == 0) { stage = "${left.size} sahne az sonra bir kez daha denenecek…"; delay(if (gone != null) 20_000 else 3_000) }
+        }
+        notice = "${left.size} sahne çizilemedi; yeniden deneyebilir ya da kendi görselini koyabilirsin"
     }
 
     /** Sahnenin görselini üretir; yeni görsel gelmeden eskisi silinmez. */
@@ -379,10 +435,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false, approved = false) }
     }
 
-    /** Gemini görsellere bakar; yazı çıkan ya da başı kesilen sahneler sınırlı sayıda yeniden üretilir. Gemini yoksa atlanır. */
+    /** Görsel okuyabilen servis sahnelere bakar; yazı çıkan ya da başı kesilen sahneler sınırlı sayıda yeniden üretilir. Servis yoksa atlanır. */
     private suspend fun auditImages() {
         val ids = scenes.filter { it.imagePath != null && it.status == SceneStatus.DONE && !it.userPhoto && !it.checked && !it.approved }.map { it.id }
-        if (ids.isEmpty() || !prefs.usable(gemini)) return
+        if (ids.isEmpty() || prefs.ready(Providers.looking).none { !it.paid }) return
         val bad = LinkedHashMap(lookAt(ids))
         var budget = SceneAudit.budget(ids.size); var renewed = 0
         for (round in 1..SceneAudit.ROUNDS) {
@@ -394,7 +450,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val s = scenes.firstOrNull { it.id == id } ?: continue
                 stage = "Kusurlu sahne ${k + 1}/${redo.size} yenileniyor (${issue.label})…"
                 try { makeImage(s, issue.hint + s.prompt, seed = 1000 + id + round * 7919, freeOnly = true); made += id }
-                catch (e: CancellationException) { throw e } catch (e: ProviderDown) { break } catch (e: Exception) { /* eski görsel kalır */ }
+                catch (e: CancellationException) { throw e } catch (e: ServicesDown) { break } catch (e: Exception) { /* eski görsel kalır */ }
             }
             if (made.isEmpty()) break
             budget -= made.size; renewed += made.size
@@ -407,16 +463,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             (if (bad.isNotEmpty()) ", ${bad.size} sahne kusurlu kaldı" else "") + (if (looked < ids.size) ", ${ids.size - looked} sahneye bakılamadı" else "")
     }
 
-    /** Görselleri toplu denetler: temizleri işaretler, kusurluları döndürür; Gemini durursa kalanlar bakılmadan geçilir. */
+    /** Görselleri toplu denetler: temizleri işaretler, kusurluları döndürür; servis durursa kalanlar bakılmadan geçilir. */
     private suspend fun lookAt(ids: List<Int>): Map<Int, SceneAudit.Issue> {
         val bad = LinkedHashMap<Int, SceneAudit.Issue>()
         var n = 0
         for (chunk in ids.chunked(SceneAudit.BATCH)) {
-            stage = "Gemini görselleri denetliyor (${n + chunk.size}/${ids.size})…"; n += chunk.size
-            val res = optionalGemini("Görsel denetimi") { pr ->
-                val imgs = withContext(Dispatchers.IO) { chunk.mapNotNull { id -> scenes.firstOrNull { it.id == id }?.imagePath?.let { id to smallJpeg(it, 768) } } }
-                SceneAudit.parse(ai.look(pr, imgs, SceneAudit.PROMPT.trim()), chunk)
-            } ?: break
+            stage = "Görseller denetleniyor (${n + chunk.size}/${ids.size})…"; n += chunk.size
+            val imgs = withContext(Dispatchers.IO) { chunk.mapNotNull { id -> scenes.firstOrNull { it.id == id }?.imagePath?.let { id to smallJpeg(it, 768) } } }
+            val res = extra(Providers.looking) { pr -> ai.look(pr, imgs, SceneAudit.PROMPT.trim()) { SceneAudit.parse(it, chunk) } }?.first ?: break
             res.forEach { (id, issue) -> if (issue == null) update(id) { it.copy(checked = true) } else bad[id] = issue }
         }
         return bad
@@ -442,8 +496,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 update(id) { it.copy(framesDir = dir.path, approved = false, source = "${it.source} + ${pr.name}") }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                fails++; update(id) { it.copy(error = "video: ${e.message?.take(80)}") }
-                if (fails >= 3 && fails == n) { error = "Video servisi çalışmadı (${e.message?.take(120)}). Sahneler hareketli görsel olarak kalacak."; return }
+                fails++; update(id) { it.copy(error = "video yapılamadı: ${Trouble.of(e).text}") }
+                if (fails >= 3 && fails == n) { error = "${pr.name} ${Trouble.of(e).text}. Sahneler hareketli görsel olarak kalacak."; return }
             }
         }
     }
@@ -456,30 +510,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 88, it); b.recycle() }.toByteArray()
     }
 
-    fun retryFailed() = launchWork {
-        generateImages(scenes.filter { it.status == SceneStatus.FAILED || it.imagePath == null }.map { it.id })
-    }
-
     private fun update(id: Int, f: (Scene) -> Scene) { scenes = scenes.map { if (it.id == id) f(it) else it }; persist() }
 
     // ---------- sahne düzenleme ----------
-    fun regenerate(id: Int) = launchWork {
-        update(id) { it.copy(userPhoto = false) }
-        generateImages(listOf(id), retriesLeft = 0, audit = false) // kullanıcı sonucu kendisi görüyor
-        update(id) { it.copy(checked = true) }
+    fun regenerate(id: Int, prompt: String? = null) {
+        launchWork {
+            update(id) { it.copy(userPhoto = false, prompt = prompt ?: it.prompt) }
+            prefs.secondChance(); writers.reset()
+            if (scenes.any { it.id == id && it.prompt.isBlank() }) writePrompts()
+            drawImages(listOf(id)) // denetlenmez: kullanıcı sonucu kendisi görüyor
+            update(id) { it.copy(checked = true) }
+            makeVideos(listOf(id))
+        }
     }
-    fun editPrompt(id: Int, p: String) {
-        if (job?.isActive == true) { notice = "Önce süren iş bitsin ya da durdur"; return }
-        update(id) { it.copy(prompt = p) }; regenerate(id)
-    }
-    fun setPhoto(id: Int, uri: Uri) = launchWork {
+    fun editPrompt(id: Int, p: String) = regenerate(id, p)
+    fun setPhoto(id: Int, uri: Uri) { launchWork(long = false) {
+        stage = "Görsel yerleştiriliyor…"
         val f = File(work, "photo_${id}_${System.currentTimeMillis()}.jpg")
         try { withContext(Dispatchers.IO) { PhotoImport.toJpeg(ctx, uri, f) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            f.delete(); throw Exception("Bu görsel açılamadı, başka bir görsel seç.") // eski görsel yerinde kalır
+            f.delete(); throw Tell("Bu görsel açılamadı, başka bir görsel seç.") // eski görsel yerinde kalır
         }
         scenes.firstOrNull { it.id == id }?.let { dropFiles(it) }
         update(id) { it.copy(imagePath = f.path, framesDir = null, userPhoto = true, status = SceneStatus.DONE, source = "Senin görselin", error = null, approved = false) }
-    }
+    } }
 
     // ---------- onay: yalnız onaylanan görseller telefonun görünen klasörüne yazılır ----------
     private fun fileName(s: Scene, ext: String) = "sahne_%02d.%s".format(s.id + 1, ext)
@@ -487,7 +540,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun approve(id: Int) = approve(listOf(id))
     fun approveAll() = approve(scenes.map { it.id })
     private fun approve(ids: List<Int>) {
-        if (busy || running) { notice = "Önce süren iş bitsin ya da durdur"; return }
+        if (busy) { notice = "Önce süren iş bitsin ya da durdur"; return }
         val list = scenes.filter { it.id in ids && it.imagePath != null && !it.approved }
         if (list.isEmpty()) return
         val chosen = list.map { it.id }
@@ -518,7 +571,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         scenes.forEach { appendLine("Sahne ${it.id + 1}  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)}\nSöz: ${it.lyrics}\nİstem: ${it.prompt}\n") }
     }
     fun deleteScene(id: Int) {
-        if (job?.isActive == true) { notice = "Önce süren iş bitsin ya da durdur"; return }
+        if (busy) { notice = "Önce süren iş bitsin ya da durdur"; return }
         val list = scenes.toMutableList(); val i = list.indexOfFirst { it.id == id }
         if (i < 0 || list.size <= 1) return
         val s = list.removeAt(i)
@@ -531,10 +584,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val an = analysis ?: return
         if (scenes.any { it.imagePath == null }) { error = "Görseli olmayan sahneler var, yenile ya da fotoğraf ekle"; return }
         if (scenes.any { !it.approved }) { error = "Önce sahnelerdeki görselleri onayla"; screen = Screen.SCENES; return }
-        job?.cancel()
-        job = viewModelScope.launch {
-            screen = Screen.EXPORT; busy = true; error = null; progress = 0f; outputUri = null; social = null
-            val socialJob = async { runCatching { Planner.socialText({ askText(it, json = false).first }, songTitle, lines) }.getOrNull() }
+        launchWork {
+            screen = Screen.EXPORT; outputUri = null; writeSocial()
             try {
                 val v = File(ctx.cacheDir, "v.mp4"); val a = File(ctx.cacheDir, "a.m4a"); val out = File(ctx.cacheDir, "klip.mp4")
                 stage = "Video çiziliyor…"
@@ -552,8 +603,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 v.delete(); a.delete()
                 progress = 1f
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { error = "Video oluşturulamadı: ${e.message}" } finally { busy = false; stage = "" }
-            social = socialJob.await()?.replace("**", "")?.trim()
+            } catch (e: Exception) { throw Tell("Video oluşturulamadı. " + plain(e)) }
+        }
+    }
+
+    /** Paylaşım metni ayrı, sessiz bir iştir: gecikirse ya da olmazsa videoyu ve düğmeleri bekletmez. */
+    private fun writeSocial() {
+        socialJob?.cancel(); social = null
+        val prompt = Planner.socialPrompt(songTitle, lines)
+        socialJob = viewModelScope.launch {
+            social = try { Failover({ prefs.ready(Providers.writing) }, { emptyList() }).run(0) { pr -> ai.text(pr, prompt, json = false) { it } }.first.replace("**", "").trim() }
+                catch (e: ServicesDown) { null } catch (e: ItemFailed) { null }
         }
     }
 
@@ -576,8 +636,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putExtra(Intent.EXTRA_TEXT, social ?: songTitle).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş")
     }
 
-    fun cancel() { job?.cancel(); busy = false; stage = "" }
-    val running get() = job?.isActive == true
     /** Arayüzden geri gitme: iş sürüyorsa önce onay sorulur (App içinde atanır). */
     var goBack: (Screen) -> Unit = { screen = it }
 }

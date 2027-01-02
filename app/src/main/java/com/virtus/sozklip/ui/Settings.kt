@@ -87,8 +87,8 @@ private fun ProviderCard(vm: AppViewModel, pr: Provider) {
                 Column(Modifier.weight(1f).clickable { open = !open }) {
                     Text(pr.name, fontWeight = FontWeight.SemiBold)
                     Text(FREE_ROLES[pr.id] ?: pr.price, fontSize = 12.sp, color = Muted)
-                    Text(when { !on -> "Kapalı"; ready -> (if (prefs.lastError(pr).isBlank()) "Hazır" else "Sorun var") + usage?.let { " · $it" }.orEmpty(); else -> "Anahtar gerekli, eklemek için dokun" },
-                        fontSize = 12.sp, color = when { !on -> Muted; ready && !prefs.exhausted(pr) && prefs.lastError(pr).isBlank() -> Good; else -> Accent2 })
+                    Text(when { !on -> "Kapalı"; ready -> usage.orEmpty(); else -> "Anahtar gerekli, eklemek için dokun" },
+                        fontSize = 12.sp, color = when { !on -> Muted; ready && !blocked(vm, pr) -> Good; else -> Accent2 })
                 }
                 Switch(on, { on = it; vm.toggle(pr, it); if (it && !ready) open = true })
             }
@@ -106,15 +106,24 @@ private fun ProviderCard(vm: AppViewModel, pr: Provider) {
     }
 }
 
-/** Kalan hak ya da bugünkü kullanım, son hata. */
+/** Servis şu an hiç iş yapamıyor mu? Geçici aksama engel sayılmaz; aynı anahtarın öteki modeli çalışıyorsa da iş sürer. */
+private fun blocked(vm: AppViewModel, pr: Provider): Boolean {
+    val p = vm.prefs
+    fun bad(x: Provider) = p.exhausted(x) || p.trouble(x)?.lasting == true
+    return bad(pr) && Providers.helpers.none { it.host == pr.id && it.kind == pr.kind && it.id != Providers.whisper.id && !bad(it) }
+}
+
+/** Servisin durumu kullanıcının diliyle: hazır mı, ne kadar hakkı var, varsa sorunu ne. */
 private fun usageText(vm: AppViewModel, pr: Provider): String {
     val prefs = vm.prefs
-    val used = prefs.usedToday(pr)
-    if (prefs.exhausted(pr)) return "hak doldu, " + java.text.SimpleDateFormat("HH:mm", java.util.Locale("tr")).format(java.util.Date(prefs.exhaustedUntil(pr))) + " sonrası yenilenir"
+    val used = (Providers.helpers.filter { it.host == pr.id } + pr).sumOf { prefs.usedToday(it) }
+    val problem = prefs.problem(pr)
+    if (blocked(vm, pr)) return "Şu an kullanılamıyor · $problem"
     return listOfNotNull(
-        prefs.remote(pr).takeIf { it.isNotBlank() },
-        if (pr.id == "cloudflare") "bugün ~${(170 - used).coerceAtLeast(0)} görsel kaldı" else "bugün $used istek",
-        prefs.lastError(pr).takeIf { it.isNotBlank() }?.let { if ("401" in it || "403" in it) "anahtar gerekli ya da geçersiz" else "son hata: ${it.take(60)}" },
+        "Hazır",
+        if (prefs.exhausted(pr)) "ana modelin $problem, yedek modelle sürüyor" else problem?.let { "az önce $it, yeniden denenecek" },
+        prefs.remote(pr).takeIf { it.isNotBlank() && it != "anahtar geçerli" },
+        if (pr.id == "cloudflare") "bugün ~${(170 - prefs.usedToday(pr)).coerceAtLeast(0)} görsel kaldı" else "bugün $used istek",
     ).joinToString(" · ")
 }
 

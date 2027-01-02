@@ -6,7 +6,7 @@ import org.json.JSONObject
 /** Üretilen görsellerin Gemini ile denetimi: istek metni, yanıtın okunması ve deneme sınırları (Android'den bağımsız, birim testli). */
 object SceneAudit {
     /** Tek istekte bakılan görsel sayısı (günlük istek hakkı az harcansın). */
-    const val BATCH = 10
+    const val BATCH = 8
     /** Kusurlu bir sahne en fazla bu kadar kez yeniden üretilir. */
     const val ROUNDS = 2
     /** Bir denetimde toplam yeniden üretim üst sınırı: görsel kotası bitmesin. */

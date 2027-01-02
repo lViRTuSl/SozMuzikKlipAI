@@ -58,7 +58,7 @@ internal fun SceneViewer(vm: AppViewModel, startId: Int, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { vm.setPhoto(pickFor, it) } }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.setPhoto(pickFor, it) } }
-    val free = !vm.busy && !vm.running && s.prompt.isNotBlank()
+    val free = !vm.busy
     BackHandler { if (tools != Tools.MAIN) tools = Tools.MAIN else if (bare) bare = false else onClose() }
 
     Column(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {

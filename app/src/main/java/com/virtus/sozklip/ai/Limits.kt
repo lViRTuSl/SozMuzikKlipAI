@@ -4,33 +4,41 @@ package com.virtus.sozklip.ai
 object Limits {
     enum class Hit { NONE, SHORT, DAY }
 
-    private val daily = listOf("per day", "perday", "per_day", "daily", "(rpd)", "(tpd)", "requests per day", "tokens per day")
-    private val money = listOf("insufficient", "credit", "balance", "billing", "payment required")
+    private val daily = listOf("per day", "per-day", "perday", "per_day", "daily", "(rpd)", "(tpd)")
+    private val minute = listOf("per minute", "per-min", "perminute", "per_minute", "(tpm)", "(rpm)", "per second")
+    // "billing" burada yok: Groq ve Gemini dakikalık sınır iletilerine de faturalandırma bağlantısı ekliyor
+    private val noMoney = listOf("insufficient", "credit", "balance", "payment required", "billing hard limit")
+
+    fun money(code: Int, msg: String): Boolean {
+        val m = msg.lowercase()
+        return code == 402 || code in 400..499 && code != 413 && minute.none { it in m } && daily.none { it in m } && noMoney.any { it in m }
+    }
 
     /** SHORT: dakikalık/anlık sınır, kısa beklemeyle geçer. DAY: günlük kota ya da bakiye bitti. */
     fun classify(code: Int, msg: String): Hit {
         val m = msg.lowercase()
-        if (code == 402) return Hit.DAY
-        if (code in 400..499 && money.any { it in m }) return Hit.DAY
-        if (code == 429) return if (daily.any { it in m }) Hit.DAY else Hit.SHORT
-        if (code in 400..499 && ("quota" in m || "exceeded" in m)) return if (daily.any { it in m } || "per minute" !in m && "perminute" !in m) Hit.DAY else Hit.SHORT
+        if (code == 413) return Hit.NONE // istek bu servise büyük: kota değil
+        if (money(code, msg)) return Hit.DAY
+        if (code == 429 || code in 400..499 && "quota" in m) return when {
+            daily.any { it in m } -> Hit.DAY
+            code == 429 || minute.any { it in m } -> Hit.SHORT
+            else -> Hit.DAY
+        }
         return Hit.NONE
     }
 
-    /** Retry-After başlığı ya da "try again in 7.5s" metninden bekleme süresi (5 sn – 5 dk, bilinmiyorsa 60 sn). */
-    fun cooldownMs(retryAfter: String?, msg: String): Long {
-        retryAfter?.trim()?.toDoubleOrNull()?.let { return (it * 1000).toLong().coerceIn(5_000, 300_000) }
-        Regex("(?i)(?:try again|retry) in ([0-9.]+)\\s*(ms|s|m)").find(msg)?.let {
-            val v = it.groupValues[1].toDoubleOrNull() ?: return 60_000
-            val ms = when (it.groupValues[2].lowercase()) { "ms" -> v; "m" -> v * 60_000; else -> v * 1000 }
-            return ms.toLong().coerceIn(5_000, 300_000)
+    /** Servisin söylediği bekleme: Retry-After başlığı, "try again in 7m12.5s" ya da retryDelay; yoksa null. */
+    fun waitMs(retryAfter: String?, msg: String): Long? {
+        retryAfter?.trim()?.toDoubleOrNull()?.let { return (it * 1000).toLong() }
+        Regex("(?i)(?:try again|retry) in\\s+((?:[0-9.]+\\s*(?:ms|h|m|s)\\s*)+)").find(msg)?.let { hit ->
+            val sum = Regex("(?i)([0-9]+(?:\\.[0-9]+)?)\\s*(ms|h|m|s)").findAll(hit.groupValues[1]).sumOf {
+                it.groupValues[1].toDouble() * when (it.groupValues[2].lowercase()) { "ms" -> 1.0; "s" -> 1000.0; "m" -> 60_000.0; else -> 3_600_000.0 }
+            }
+            if (sum > 0) return sum.toLong()
         }
-        Regex("(?i)retryDelay\"?\\s*:\\s*\"([0-9.]+)s").find(msg)?.groupValues?.get(1)?.toDoubleOrNull()?.let { return (it * 1000).toLong().coerceIn(5_000, 300_000) }
-        return 60_000
+        return Regex("(?i)retryDelay\"?\\s*:\\s*\"([0-9.]+)s").find(msg)?.groupValues?.get(1)?.toDoubleOrNull()?.let { (it * 1000).toLong() }
     }
-}
 
-/** Başarısız sahneleri yalnız bir kez yeniden dener (sonsuz döngü olmasın). */
-object RetryPolicy {
-    fun targets(failed: List<Int>, retriesLeft: Int): List<Int> = if (retriesLeft > 0) failed else emptyList()
+    /** Kısa sınırda beklenecek süre (5 sn – 5 dk, bilinmiyorsa 60 sn). */
+    fun cooldownMs(retryAfter: String?, msg: String): Long = (waitMs(retryAfter, msg) ?: 60_000).coerceIn(5_000, 300_000)
 }

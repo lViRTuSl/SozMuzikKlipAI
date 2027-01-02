@@ -9,17 +9,28 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.util.Base64
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.*
+import com.virtus.sozklip.ai.NetHook
 import com.virtus.sozklip.data.*
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -73,7 +84,50 @@ class AkisTest {
         r.openOutputStream(u)!!.use { it.write(f.readBytes()) }
     }
 
+    /** Servislerin taklidi: gerçek anahtar olmadan takılan, aksayan ve hakkı dolan servisler denenir. */
+    private inner class Fake : Interceptor {
+        @Volatile var hang = true          // Gemini Flash hiç yanıt vermez
+        @Volatile var quota = 3            // Cloudflare bu kadar görselden sonra "günlük hak doldu" der
+        val hung = AtomicInteger(); val dropped = AtomicInteger(); val drawn = AtomicInteger(); val refused = AtomicInteger()
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val q = chain.request(); val url = q.url.toString()
+            val body = Buffer().also { q.body?.writeTo(it) }.readUtf8()
+            fun say(code: Int, text: String) = Response.Builder().request(q).protocol(Protocol.HTTP_1_1).code(code).message("x").body(text.toResponseBody("application/json".toMediaType())).build()
+            fun gemini(t: String) = say(200, JSONObject().put("candidates", JSONArray().put(JSONObject().put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", t)))))).toString())
+            Thread.sleep(250)
+            return when {
+                "gemini-flash-latest:" in url -> {
+                    if (!hang) return say(503, "{\"error\":{\"message\":\"The model is overloaded\"}}")
+                    hung.incrementAndGet()
+                    while (!chain.call().isCanceled()) Thread.sleep(50)
+                    dropped.incrementAndGet(); throw java.io.IOException("Canceled")
+                }
+                "gemini-flash-lite-latest:" in url -> {
+                    val p = body.replace("\\n", "\n").replace("\\\"", "\"")
+                    gemini(when {
+                        "find when each lyric line" in p -> (0 until 6).joinToString(",", "[", "]") { """{"i":$it,"s":${4 + it * 6},"e":${9 + it * 6}}""" }
+                        "as a music video director" in p -> """{"summary":"A calm sea ballad.","tempo":"slow","sections":[{"s":0,"e":48,"type":"verse","mood":"longing","energy":4}]}"""
+                        "Scenes to direct" in p -> Regex("(?m)^#(\\d+) ").findAll(p).joinToString(",", """{"bible":"A woman in a red coat by the sea","scenes":[""", "]}") { """{"i":${it.groupValues[1]},"prompt":"scene number ${it.groupValues[1]} a woman walks along the shore","motion":"zoom_in"}""" }
+                        "quality checker" in p -> Regex("Image #(\\d+)").findAll(p).joinToString(",", "[", "]") { """{"i":${it.groupValues[1]},"text":false,"head":false}""" }
+                        else -> "Başlık: Deniz Feneri"
+                    })
+                }
+                "api.groq.com" in url -> say(429, "{\"error\":{\"message\":\"Rate limit reached on requests per day (RPD). Please try again in 7m12s. https://console.groq.com/settings/billing\"}}")
+                "whisper" in url -> say(500, "{\"errors\":[{\"message\":\"internal error\"}]}")
+                "flux-1-schnell" in url -> {
+                    val n = Regex("scene number (\\d+)").find(body)?.groupValues?.get(1)?.toInt()
+                    if (n == 1 && refused.getAndIncrement() == 0) return say(400, "{\"errors\":[{\"message\":\"Input prompt flagged\"}]}")
+                    if (drawn.get() >= quota) return say(429, "{\"errors\":[{\"message\":\"you have used up your daily free allocation of 10,000 neurons\"}]}")
+                    drawn.incrementAndGet()
+                    say(200, JSONObject().put("result", JSONObject().put("image", Base64.encodeToString(File(picture(n ?: 1)).readBytes(), Base64.NO_WRAP))).toString())
+                }
+                else -> say(404, "{}")
+            }
+        }
+    }
+
     @Test fun akis() {
+        val net = Fake(); NetHook.tap = net
         lateinit var act: MainActivity
         fun open() { act = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity }
         open()
@@ -85,6 +139,7 @@ class AkisTest {
         ui { vm.pickSong(Uri.fromFile(song(48))) }
         assertTrue("şarkı okunamadı: ${vm.error}", waitUntil(30_000) { vm.songDurationMs > 0 && !vm.busy })
         ui {
+            listOf("gemini", "groq", "cloudflare").forEach { vm.prefs.setKey(Providers.byId(it), "deneme") }; vm.prefs.setExtra(Providers.byId("cloudflare"), "hesap")
             vm.songTitle = "Deniz Feneri"
             vm.lyricsText = "[Nakarat]\nGece iner kıyıya usulca\nBir fener yanar uzakta\nDalga sesi taşır adını\nBen beklerim ışığında\nRüzgâr döner sabaha karşı\nYol açılır maviye doğru"
         }
@@ -95,13 +150,33 @@ class AkisTest {
         tap("YouTube"); tap("Sinematik"); assertEquals(0, vm.styleIdx)
 
         tap("Klibi hazırla"); assertTrue(waitUntil(10_000) { vm.screen == Screen.SCENES })
-        waitUntil(60_000) { vm.scenes.any { it.imagePath != null } }; shot("4-sahneler-hazirlaniyor")
-        waitUntil(200_000) { !vm.busy }
-        println("AKIS gercek gorsel: ${vm.scenes.count { it.imagePath != null }}/${vm.scenes.size} hata=${vm.error}")
-        // görsel servisi yavaşsa kalanlar örnek resimle tamamlanır; burada denenen arayüz
-        ui { vm.cancel(); vm.error = null }
-        Thread.sleep(500)
-        ui { vm.scenes = vm.scenes.map { if (it.imagePath != null && it.status == SceneStatus.DONE) it else it.copy(imagePath = picture(it.id), status = SceneStatus.DONE, error = null) } }
+
+        // 1) servis yanıt vermezken durdur, hemen yeniden başlat: ikinci iş kilitlenmemeli
+        assertTrue("Gemini'ye hiç gidilmedi", waitUntil(60_000) { net.hung.get() > 0 }); shot("4-bekliyor")
+        tapExact("Durdur"); find("İş sürüyor"); dev.findObjects(By.text("Durdur")).last().click()
+        assertTrue("durmadı", waitUntil(5_000) { !vm.busy })
+        assertTrue("takılan bağlantı kesilmedi", waitUntil(3_000) { net.dropped.get() == net.hung.get() })
+        find("Kaldığı yerden sürdür"); shot("4b-durduruldu")
+        net.hang = false
+        tap("Kaldığı yerden sürdür"); Thread.sleep(1500)
+        assertTrue("yeni iş çalışmıyor: ${vm.notice}", vm.busy && vm.running); assertTrue("Durdur düğmesi yok", dev.hasObject(By.text("Durdur")))
+
+        // 2) görsel hakkı yarıda dolar: neden açıkça söylenir, hazır sahneler durur
+        assertTrue("iş bitmedi: ${vm.stage}", waitUntil(120_000) { !vm.busy })
+        find("bugünkü hakkı doldu"); shot("4c-hak-doldu"); println("AKIS hak doldu iletisi: ${vm.error}")
+        assertEquals(3, vm.scenes.count { it.imagePath != null }); assertTrue(vm.scenes.all { it.prompt.startsWith("scene number") })
+        val kept = vm.scenes.mapNotNull { it.imagePath }; val total = vm.scenes.size
+        tapExact("Tamam"); find("Eksik sahneleri tamamla"); shot("4d-yarim")
+        dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); Thread.sleep(1500); shot("4e-ayarlar-hak-doldu"); dev.pressBack()
+
+        // 3) uygulama kapanıp açılır, hak yenilenir: aynı düğme yalnız eksikleri tamamlar
+        Thread.sleep(1500); inst.runOnMainSync { act.finish() }; Thread.sleep(1500); open()
+        vm = ViewModelProvider(act)[AppViewModel::class.java]
+        find("yarım kaldı"); shot("4f-yeniden-acildi"); assertTrue(waitUntil(20_000) { !vm.busy }); net.quota = 999
+        tap("Son projeye dön"); tap("Eksik sahneleri tamamla")
+        assertTrue("tamamlanmadı: ${vm.stage}", waitUntil(120_000) { !vm.busy && vm.scenes.all { it.imagePath != null } })
+        assertNull(vm.error); assertEquals(total, vm.scenes.size); assertTrue("hazır sahneler yeniden çizilmiş", vm.scenes.mapNotNull { it.imagePath }.containsAll(kept))
+        println("AKIS cizilen=${net.drawn.get()}/$total geri cevrilen=${net.refused.get()} bilgi=${vm.notice} motor=${vm.engineInfo}")
         find("sahne hazır"); shot("5-sahneler")
         assertEquals("onaysız görsel klasöre yazılmış: ${visible()}", 0, visible().size)
 

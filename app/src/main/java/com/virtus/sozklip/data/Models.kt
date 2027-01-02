@@ -30,6 +30,11 @@ data class Scene(
     val approved: Boolean = false,
 )
 
+/** İş bitince ya da durdurulunca "çiziliyor" görünen sahne kalmasın: görseli olan hazır, olmayan bekliyor sayılır. */
+fun List<Scene>.settled(): List<Scene> =
+    if (none { it.status == SceneStatus.WORKING }) this
+    else map { if (it.status == SceneStatus.WORKING) it.copy(status = if (it.imagePath != null) SceneStatus.DONE else SceneStatus.PENDING) else it }
+
 enum class Aspect(val w: Int, val h: Int, val label: String, val composition: String) {
     PORTRAIT(1080, 1920, "9:16", "vertical 9:16 composition"),
     LANDSCAPE(1920, 1080, "16:9", "wide 16:9 cinematic composition"),
