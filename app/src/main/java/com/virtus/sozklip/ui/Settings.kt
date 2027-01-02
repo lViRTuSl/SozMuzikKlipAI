@@ -121,7 +121,8 @@ private fun usageText(vm: AppViewModel, pr: Provider): String {
     if (blocked(vm, pr)) return "Şu an kullanılamıyor · $problem"
     return listOfNotNull(
         "Hazır",
-        if (prefs.exhausted(pr)) "ana modelin $problem, yedek modelle sürüyor" else problem?.let { "az önce $it, yeniden denenecek" },
+        if (prefs.exhausted(pr)) "ana modelin $problem, yedek modelle sürüyor" else problem?.let { "son deneme: $it" },
+        if (pr.id == "groq" && prefs.exhausted(Providers.whisper)) "karaoke dinleme hakkı doldu, yedeği kullanılıyor" else null,
         prefs.remote(pr).takeIf { it.isNotBlank() && it != "anahtar geçerli" },
         if (pr.id == "cloudflare") "bugün ~${(170 - prefs.usedToday(pr)).coerceAtLeast(0)} görsel kaldı" else "bugün $used istek",
     ).joinToString(" · ")

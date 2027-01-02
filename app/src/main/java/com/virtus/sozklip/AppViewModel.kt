@@ -297,6 +297,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun <T> extra(chain: List<Provider>, block: suspend (Provider) -> T): Pair<T, Provider>? =
         try { Failover({ prefs.ready(chain) }, { prefs.cooling(chain) }, ::pass, strikeLimit = 1).run(45_000, { !it.paid }, block) }
         catch (e: Offline) { throw e } catch (e: ServicesDown) { null } catch (e: ItemFailed) { null }
+        finally { if (notice == passing) notice = null }
 
     /** Şarkıyı Gemini'ye bir kez dinletir; aynı MP3 için sonuç projede saklanır, yeniden istek gitmez. */
     private suspend fun listenSong(an: AudioTools.Analysis): SongMood? {
