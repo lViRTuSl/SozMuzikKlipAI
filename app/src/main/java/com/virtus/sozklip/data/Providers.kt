@@ -66,7 +66,7 @@ object Providers {
     private fun helper(host: String, id: String, name: String, model: String, kind: Kind = Kind.TEXT) =
         byId(host).let { it.copy(id = id, name = name, kind = kind, defModel = model, keyFrom = it.keyFrom ?: it.id, host = host) }
     /** Flash'ın ücretsiz günlük hakkı çok az (yaklaşık 20), Flash-Lite'ınki ayrı ve geniş (yaklaşık 500). */
-    val geminiLite by lazy { helper("gemini", "gemini_lite", "Gemini Lite", "gemini-flash-lite-latest") }
+    val geminiLite by lazy { helper("gemini", "gemini_lite", "Gemini Lite", "gemini-3.5-flash-lite") }
     val whisper by lazy { helper("groq", "groq_whisper", "Groq Whisper", "whisper-large-v3-turbo") }
     val cfWhisper by lazy { helper("cloudflare", "cf_whisper", "Cloudflare Whisper", "@cf/openai/whisper-large-v3-turbo") }
     val cfText by lazy { helper("cloudflare", "cf_text", "Cloudflare Gemma", "@cf/google/gemma-4-26b-a4b-it") }

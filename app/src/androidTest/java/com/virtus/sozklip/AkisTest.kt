@@ -102,7 +102,7 @@ class AkisTest {
                     while (!chain.call().isCanceled()) Thread.sleep(50)
                     dropped.incrementAndGet(); throw java.io.IOException("Canceled")
                 }
-                "gemini-flash-lite-latest:" in url -> {
+                "gemini-3.5-flash-lite:" in url -> {
                     val p = body.replace("\\n", "\n").replace("\\\"", "\"")
                     gemini(when {
                         "find when each lyric line" in p -> (0 until 6).joinToString(",", "[", "]") { """{"i":$it,"s":${4 + it * 6},"e":${9 + it * 6}}""" }

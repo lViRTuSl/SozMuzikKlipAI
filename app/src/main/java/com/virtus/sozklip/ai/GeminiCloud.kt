@@ -59,7 +59,7 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
     private suspend fun ask(model: String, parts: JSONArray, json: Boolean, temperature: Double = 0.9, limit: Long = 90): String {
         val resp = try { call(model, parts, json, temperature = temperature, limit = limit) } catch (e: GeminiException) {
             // model adı kaldırıldıysa aynı ailenin güncel adıyla bir kez daha dene
-            val other = if ("lite" in model) "gemini-3.5-flash-lite" else "gemini-flash-latest"
+            val other = if ("lite" in model) "gemini-flash-lite-latest" else "gemini-flash-latest"
             if (e.code == 404 && model != other) call(other, parts, json, temperature = temperature, limit = limit) else throw e
         }
         return partsOf(resp).let { p -> (0 until p.length()).mapNotNull { p.getJSONObject(it).optString("text").ifEmpty { null } }.joinToString("") }
