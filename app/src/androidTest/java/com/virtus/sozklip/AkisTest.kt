@@ -242,7 +242,9 @@ class AkisTest {
         assertEquals(n, vm.scenes.size); assertEquals("Deniz Feneri", vm.songTitle); assertTrue(vm.songDurationMs > 40_000)
 
         dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); shot("10-ayarlar")
-        tap("Google Gemini"); find("Yapıştır"); shot("11-ayarlar-anahtar")
+        tap("Google Gemini")
+        if (!waitUntil(4_000) { dev.hasObject(By.textContains("Yapıştır")) }) { shot("10b-acilmadi"); tap("Google Gemini") } // kart açılırken satırlar kayabiliyor
+        find("Yapıştır"); shot("11-ayarlar-anahtar")
         dev.pressBack(); find("Videoyu oluştur") // onaylar projeyle birlikte saklandı
         ui { vm.setPhoto(id, Uri.fromFile(File(picture(2)))) }
         assertTrue("onayı düşen görsel klasörde kaldı: ${visible()}", waitUntil(8000) { !vm.busy && jpgs() == n - 1 }); find("Kalanları onayla (1)")

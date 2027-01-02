@@ -470,7 +470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         for (chunk in ids.chunked(SceneAudit.BATCH)) {
             stage = "Görseller denetleniyor (${n + chunk.size}/${ids.size})…"; n += chunk.size
             val imgs = withContext(Dispatchers.IO) { chunk.mapNotNull { id -> scenes.firstOrNull { it.id == id }?.imagePath?.let { id to smallJpeg(it, 768) } } }
-            val res = extra(Providers.looking) { pr -> ai.look(pr, imgs, SceneAudit.PROMPT.trim()) { SceneAudit.parse(it, chunk) } }?.first ?: break
+            val res = try { extra(Providers.looking) { pr -> ai.look(pr, imgs, SceneAudit.PROMPT.trim()) { SceneAudit.parse(it, chunk) } }?.first } catch (e: Offline) { null } ?: break
             res.forEach { (id, issue) -> if (issue == null) update(id) { it.copy(checked = true) } else bad[id] = issue }
         }
         return bad
