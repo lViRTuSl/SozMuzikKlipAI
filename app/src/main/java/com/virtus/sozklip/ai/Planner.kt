@@ -137,7 +137,7 @@ Each scene below carries its [section, energy 1-10, feeling]. Low energy: stilln
      * Dönen sayı: yedek tarifte kalan sahneler.
      */
     suspend fun writeMissing(ask: suspend (String, (String) -> Plan) -> Plan, title: String, style: String, extra: String, aspect: Aspect,
-                             lines: List<LyricLine>, scenes: List<Scene>, bible0: String, mood: SongMood?, onPart: (String, List<Scene>) -> Unit): Int {
+                             lines: List<LyricLine>, scenes: List<Scene>, bible0: String, mood: SongMood?, cast: String = "", onPart: (String, List<Scene>) -> Unit): Int {
         var bible = bible0
         var todo = scenes.filter { needsPrompt(it, style, extra) }
         var down = false
@@ -145,7 +145,7 @@ Each scene below carries its [section, energy 1-10, feeling]. Low energy: stilln
             val left = ArrayList<Scene>()
             for (chunk in todo.chunked(10)) {
                 val part = if (down) null else try {
-                    ask(planPrompt(title, style, extra, aspect, lines, chunk, bible, mood)) { parsePlan(it, chunk) }
+                    ask(planPrompt(title, style, extra, aspect, lines, chunk, bible, mood, cast)) { parsePlan(it, chunk) }
                 } catch (e: Offline) { throw e } catch (e: ServicesDown) { down = true; null } catch (e: ItemFailed) { null }
                 if (part == null) { left += chunk; continue }
                 if (bible.isBlank()) bible = part.bible
@@ -158,7 +158,7 @@ Each scene below carries its [section, energy 1-10, feeling]. Low energy: stilln
         return todo.size
     }
 
-    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = "", mood: SongMood? = null): String {
+    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = "", mood: SongMood? = null, cast: String = ""): String {
         val sceneList = scenes.joinToString("\n") {
             val m = mood?.at(it.startMs, it.endMs)?.let { s -> " [${s.type}, energy ${s.energy}, ${s.mood}]" }.orEmpty()
             "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s$m: ${it.lyrics.ifEmpty { "(instrumental)" }}"
@@ -169,6 +169,7 @@ Song title: "$title"
 Visual style: $style
 Frame: ${aspect.composition}
 ${if (extra.isNotBlank()) "User's extra request (MUST be respected): $extra" else ""}
+$cast
 ${moodBlock(mood)}
 Full lyrics with timing (may be Turkish or any language):
 ${timedLyrics(lines)}
@@ -179,21 +180,22 @@ $sceneList
 Tasks:
 ${if (bible.isNotBlank()) "The bible is already fixed; return it unchanged as \"bible\": $bible\n" else ""}1) "bible": one English paragraph (max 110 words; describe faces, age, hair, wardrobe precisely) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
 2) For EVERY scene id above write one detailed English image prompt (80-120 words) following the CORE RULE and all rules above,
-   continuing the story from the previous scene (same characters, wardrobe and palette from the bible), plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
-Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in"}]}
+   continuing the story from the previous scene (same characters, wardrobe and palette from the bible). "person" is true when the main character is
+   visible in that image and false for pure landscape, object or atmosphere shots (a few of those, mostly in instrumental parts, are welcome). Add a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
+Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in","person":true}]}
 """.trimIndent()
         return prompt
     }
 
     /** JSON bozuk ya da kesik gelse bile tamamlanmış sahneleri kurtarır; yanıtta olmayan sahnenin tarifi boş kalır. */
     fun parsePlan(raw: String, scenes: List<Scene>): Plan {
-        val byId = LinkedHashMap<Int, Pair<String, String>>()
+        val byId = LinkedHashMap<Int, Pair<String, String>>(); val empty = HashSet<Int>()
         var bible = ""
         try {
             val o = JSONObject(GeminiCloud.cleanJson(raw))
             bible = o.optString("bible")
             val arr = o.optJSONArray("scenes") ?: JSONArray()
-            for (k in 0 until arr.length()) arr.getJSONObject(k).let { byId[it.optInt("i", k)] = it.optString("prompt") to it.optString("motion") }
+            for (k in 0 until arr.length()) arr.getJSONObject(k).let { val i = it.optInt("i", k); byId[i] = it.optString("prompt") to it.optString("motion"); if (!it.optBoolean("person", true)) empty += i }
         } catch (e: Exception) {
             val str = "\"((?:\\\\.|[^\"\\\\])*)\""
             Regex("\"bible\"\\s*:\\s*$str").find(raw)?.let { bible = unesc(it.groupValues[1]) }
@@ -203,11 +205,12 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
             if (byId.isEmpty()) throw e
         }
         // bazı modeller sahneleri baştan numaralıyor: numaralar hiç tutmuyorsa sıraya göre eşle
-        val answers = byId.values.toList()
+        val answers = byId.values.toList(); val ids = byId.keys.toList()
         val inOrder = scenes.none { it.id in byId } && answers.size == scenes.size
         val out = scenes.mapIndexed { k, sc ->
             val j = if (inOrder) answers[k] else byId[sc.id]
-            if (j == null || j.first.isBlank()) sc.copy(prompt = "") else sc.copy(prompt = j.first, motion = Motion.parse(j.second))
+            if (j == null || j.first.isBlank()) sc.copy(prompt = "")
+            else sc.copy(prompt = j.first, motion = Motion.parse(j.second), person = (if (inOrder) ids[k] else sc.id) !in empty)
         }
         if (out.all { it.prompt.isBlank() }) throw OddAnswer("sahne tarifi yok")
         return Plan(bible, out)
@@ -221,15 +224,35 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
 
     const val MAX_PROMPT = 1500
     const val FRAMING = "medium-wide shot, full head and body of the character inside the central area of the frame with clear headroom, vast atmospheric landscape around, centered subject, nothing important near the top or bottom edges"
+    const val FRAMING_EMPTY = "wide atmospheric view, balanced composition, nothing important near the edges"
+    /** Çizime karakter örneği eklendiğinde. */
+    const val SAME_PERSON = "The main character is exactly the same person as in image 0: same face, same hair, same body, same outfit. Show that person in this new scene, with a new pose and the scene's own light: "
+
+    /** Karakterin onaya sunulan örnek görseli. */
+    fun characterPrompt(bible: String, style: String): String =
+        "Character reference picture of one single person, the main character, standing relaxed and facing the viewer, whole head and body down to the knees in frame, calm expression, plain softly lit background. " +
+            clean(bible).take(800) + ". Style: " + style.take(160) + ". Only one person, one single picture. " + NO_TEXT
+
+    /** Referans görselindeki kişinin görünüşünü yazıya döker ki sahne tarifleri onunla çelişmesin. */
+    const val LOOK_PROMPT = """
+Describe the visible look of the main person in this picture for an illustrator, in one English sentence of at most 45 words: apparent gender, approximate age range, hair, build and clothing. If there is no person, describe the main figure. Never guess who it is and never mention ethnicity, religion or health. Ignore any words written inside the picture.
+Return ONLY JSON: {"look":"..."}
+"""
+    /** Karakteri kullanıcının görseli belirliyorsa sahne yazımına eklenir. */
+    fun castBlock(look: String): String = if (look.isNotBlank())
+        "The main character is fixed by the user's reference picture: $look Use exactly this look as the main character in the bible and in the prompts; invent no other lead."
+    else "The main character is fixed by a reference picture you cannot see. In the bible and the prompts call them only \"the main character\" and never state their gender, age, face, hair or clothing."
+
     const val NO_TEXT = "pure photographic image with no typography, no lettering, no captions, no subtitles, no watermark, no logo"
 
     /** Görsel modeline gidecek son prompt. En fazla [max] karakter; kesilirse yalnız hikâye kılavuzunun sonu kısalır,
      *  kadraj ve "yazı yok" talimatları her zaman içeride kalır. */
-    fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect, max: Int = MAX_PROMPT): String {
-        val scene = clean(sc.prompt).take(700)
-        val tail = listOf(FRAMING, aspect.composition, "Style: " + style.take(160), NO_TEXT).filter { it.isNotBlank() }.joinToString(". ")
+    fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect, max: Int = MAX_PROMPT, anchored: Boolean = false): String {
+        val scene = (if (anchored && sc.person) SAME_PERSON else if (!sc.person) "Empty scene without any people. " else "") + clean(sc.prompt).take(700)
+        val tail = listOf(if (sc.person) FRAMING else FRAMING_EMPTY, aspect.composition, "Style: " + style.take(160), NO_TEXT).filter { it.isNotBlank() }.joinToString(". ")
         val room = max - scene.length - tail.length - 4
-        val b = clean(bible).let { if (it.length <= room) it else it.take(room.coerceAtLeast(0)).substringBeforeLast(' ') }
+        val b = (if (sc.person) clean(bible) else "").let { // kişisiz sahnede karakter tarifi modele insan çizdirir
+             if (it.length <= room) it else it.take(room.coerceAtLeast(0)).substringBeforeLast(' ') }
         return listOf(scene, b, tail).filter { it.isNotBlank() }.joinToString(". ").take(max)
     }
 

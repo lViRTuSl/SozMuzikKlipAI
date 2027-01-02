@@ -91,6 +91,17 @@ class UretimTest {
         assertEquals(Trouble.SERVER, Trouble.of(GeminiException(503, "The model is overloaded")))
     }
 
+    // yatay görselden dik video: kişi hiçbir zaman kesilmez, yeri bilinmiyorsa görsel bütün kalır, ekranın dışında boşluk kalmaz
+    @Test fun portraitKeepsPerson() {
+        for ((l, r) in listOf(40 to 60, 0 to 20, 85 to 100, 10 to 90, 50 to 50, -1 to -1)) {
+            val (s, x, y) = com.virtus.sozklip.render.Reframe.place(1360, 768, 1080, 1920, l, r)
+            val from = if (l < 0) 0 else l; val to = if (l < 0) 100 else r
+            assertTrue("$l-$r solda kesildi", x + 1360 * s * from / 100 >= -1f); assertTrue("$l-$r sağda kesildi", x + 1360 * s * to / 100 <= 1081f)
+            assertTrue(x <= 0.5f && x + 1360 * s >= 1079.5f && y >= -0.5f)
+        }
+        assertEquals(2.5f, com.virtus.sozklip.render.Reframe.place(1360, 768, 1080, 1920, 50, 50)[0], 0.01f) // kişi yoksa ekran dolar
+    }
+
     // ekranda görünen hiçbir sorun metninde teknik İngilizce yok; katmanlar ücretsizle başlar
     @Test fun plainWordsAndLayers() {
         assertTrue(Trouble.entries.none { Regex("(?i)http|error|timeout|cancel").containsMatchIn(it.text) })
@@ -98,5 +109,6 @@ class UretimTest {
         assertTrue(Providers.writing.dropWhile { !it.paid }.all { it.paid })
         assertEquals("cloudflare", Providers.cfText.keyFrom); assertEquals("cloudflare", Providers.cfWhisper.host)
         assertEquals("gemini_lite", Providers.looking.first().id)
+        assertEquals(listOf("cf_flux2", "cloudflare", "pollinations"), Providers.drawing.takeWhile { !it.paid }.map { it.id })
     }
 }

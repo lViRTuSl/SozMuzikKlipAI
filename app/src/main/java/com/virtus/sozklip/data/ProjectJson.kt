@@ -10,13 +10,32 @@ data class Snapshot(
     val lines: List<LyricLine>, val scenes: List<Scene>, val mood: SongMood? = null,
     /** Sözlerin zamanlaması bitti mi; bitmediyse devam ederken oradan başlanır. */
     val timed: Boolean = true,
+    val cast: Cast = Cast(same = false),
+    /** 16:9 üretimden ayrıca dik (9:16) video da çıkar. */
+    val both: Boolean = false,
 )
+
+/** Klibin karakteri: kullanıcının referans görseli ya da uygulamanın çizip kullanıcının onayladığı karakter. */
+data class Cast(
+    val same: Boolean = true,
+    val refPath: String? = null,
+    /** Referanstaki kişinin yazıyla görünüşü (okunamadıysa boş). */
+    val refLook: String = "",
+    val drawnPath: String? = null,
+    val drawnOk: Boolean = false,
+) {
+    /** Çizime örnek gidecek görsel. */
+    val anchor: String? get() = refPath ?: drawnPath.takeIf { same && drawnOk }
+    /** Karakter çizilip onaylanmadan sahnelere geçilmez. */
+    val needsDrawing get() = refPath == null && same && !drawnOk
+}
 
 object ProjectJson {
     fun write(s: Snapshot): String = JSONObject()
         .put("v", 1).put("songName", s.songName).put("songTitle", s.songTitle).put("durationMs", s.durationMs)
         .put("lyrics", s.lyricsText).put("extra", s.extraPrompt).put("style", s.styleIdx).put("aspect", s.aspect.name)
-        .put("karaoke", s.karaoke).put("bible", s.bible).put("engine", s.engineInfo).put("timed", s.timed)
+        .put("karaoke", s.karaoke).put("bible", s.bible).put("engine", s.engineInfo).put("timed", s.timed).put("both", s.both)
+        .put("cast", s.cast.let { c -> JSONObject().put("same", c.same).put("ref", c.refPath ?: "").put("look", c.refLook).put("drawn", c.drawnPath ?: "").put("ok", c.drawnOk) })
         .apply { s.mood?.let { put("mood", it.toJson()) } }
         .put("lines", JSONArray().apply {
             s.lines.forEach { l ->
@@ -28,7 +47,8 @@ object ProjectJson {
             s.scenes.forEach { c ->
                 put(JSONObject().put("id", c.id).put("s", c.startMs).put("e", c.endMs).put("lyrics", c.lyrics).put("prompt", c.prompt)
                     .put("motion", c.motion.name).put("img", c.imagePath ?: "").put("frames", c.framesDir ?: "").put("photo", c.userPhoto)
-                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: "").put("checked", c.checked).put("ok", c.approved))
+                    .put("status", c.status.name).put("source", c.source).put("err", c.error ?: "").put("checked", c.checked).put("ok", c.approved)
+                    .put("person", c.person).put("sl", c.subjectL).put("sr", c.subjectR))
             }
         }).toString()
 
@@ -52,11 +72,15 @@ object ProjectJson {
             Scene(c.getInt("id"), c.getLong("s"), c.getLong("e"), c.optString("lyrics"), c.optString("prompt"), Motion.parse(c.optString("motion")),
                 img, c.optString("frames").ifBlank { null }, c.optBoolean("photo"), st, c.optString("source"), err, c.optBoolean("checked"),
                 // 0.10.0 ve öncesinin kaydında onay yok: o görseller zaten klasöre yazılmıştı, onaylı sayılır
-                approved = img != null && c.optBoolean("ok", st == SceneStatus.DONE))
+                approved = img != null && c.optBoolean("ok", st == SceneStatus.DONE),
+                person = c.optBoolean("person", true), subjectL = c.optInt("sl", -1), subjectR = c.optInt("sr", -1))
         }
         return Snapshot(o.optString("songName"), o.optString("songTitle"), o.optLong("durationMs"), o.optString("lyrics"), o.optString("extra"),
             o.optInt("style"), runCatching { Aspect.valueOf(o.optString("aspect")) }.getOrDefault(Aspect.LANDSCAPE), o.optBoolean("karaoke", true),
             o.optString("bible"), o.optString("engine"), lines, scenes,
-            o.optJSONObject("mood")?.let { SongMood.read(it, o.optLong("durationMs")) }, o.optBoolean("timed", scenes.isNotEmpty()))
+            o.optJSONObject("mood")?.let { SongMood.read(it, o.optLong("durationMs")) }, o.optBoolean("timed", scenes.isNotEmpty()),
+            // 0.12.0 ve öncesinin projelerinde karakter seçimi yoktu: eskisi gibi sürer
+            o.optJSONObject("cast")?.let { c -> Cast(c.optBoolean("same"), c.optString("ref").ifBlank { null }, c.optString("look"), c.optString("drawn").ifBlank { null }, c.optBoolean("ok")) }
+                ?: Cast(same = false), o.optBoolean("both"))
     }
 }

@@ -66,7 +66,7 @@ fun SettingsScreen(vm: AppViewModel, onClose: () -> Unit) {
 private val FREE_ROLES = mapOf(
     "gemini" to "Şarkıyı dinler, sahneleri yazar, görselleri denetler",
     "groq" to "Karaoke zamanını kelime kelime bulur, sahne yazmada yedek",
-    "cloudflare" to "Görselleri çizer, günde yaklaşık 170 görsel",
+    "cloudflare" to "Görselleri çizer, günde yaklaşık 90 görsel",
     "pollinations" to "Yedek çizer",
 )
 
@@ -110,21 +110,21 @@ private fun ProviderCard(vm: AppViewModel, pr: Provider) {
 private fun blocked(vm: AppViewModel, pr: Provider): Boolean {
     val p = vm.prefs
     fun bad(x: Provider) = p.exhausted(x) || p.trouble(x)?.lasting == true
-    return bad(pr) && Providers.helpers.none { it.host == pr.id && it.kind == pr.kind && it.id != Providers.whisper.id && !bad(it) }
+    return bad(pr) && Providers.helpers.none { it.host == pr.id && it.kind == pr.kind && it.id != Providers.whisper.id && !bad(it) } || pr.id == "cloudflare" && p.exhausted(Providers.flux2) && p.trouble(Providers.flux2) == com.virtus.sozklip.ai.Trouble.DAY
 }
 
 /** Servisin durumu kullanıcının diliyle: hazır mı, ne kadar hakkı var, varsa sorunu ne. */
 private fun usageText(vm: AppViewModel, pr: Provider): String {
     val prefs = vm.prefs
     val used = (Providers.helpers.filter { it.host == pr.id } + pr).sumOf { prefs.usedToday(it) }
-    val problem = prefs.problem(pr)
+    val problem = prefs.problem(pr) ?: if (pr.id == "cloudflare") prefs.problem(Providers.flux2) else null
     if (blocked(vm, pr)) return "Şu an kullanılamıyor · $problem"
     return listOfNotNull(
         "Hazır",
         if (prefs.exhausted(pr)) "ana modelin $problem, yedek modelle sürüyor" else problem?.let { "son deneme: $it" },
         if (pr.id == "groq" && prefs.exhausted(Providers.whisper)) "karaoke dinleme hakkı doldu, yedeği kullanılıyor" else null,
         prefs.remote(pr).takeIf { it.isNotBlank() && it != "anahtar geçerli" },
-        if (pr.id == "cloudflare") "bugün ~${(170 - prefs.usedToday(pr)).coerceAtLeast(0)} görsel kaldı" else "bugün $used istek",
+        if (pr.id == "cloudflare") "bugün ~${prefs.imagesLeft()} görsel kaldı" else "bugün $used istek",
     ).joinToString(" · ")
 }
 

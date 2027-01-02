@@ -195,7 +195,7 @@ class VideoRenderer(
         val e = p * p * (3 - 2 * p) // yumuşak hareket
         val cover = max(W / bmp.width.toFloat(), H / bmp.height.toFloat())
         val ratio = (bmp.width.toFloat() / bmp.height) / (W.toFloat() / H)
-        if (ratio < 0.87f || ratio > 1.15f) { drawFitted(c, bmp, e, pulse, alpha); return } // oran uymuyor: kırpma yok
+        if (ratio < 0.87f || ratio > 1.15f) { drawFitted(c, bmp, e, pulse, alpha, sc); return } // oran uymuyor: kişi kesilmez
         val zoom = when (sc.motion) {
             Motion.ZOOM_IN -> 1.02f + 0.08f * e
             Motion.ZOOM_OUT -> 1.10f - 0.08f * e
@@ -216,13 +216,19 @@ class VideoRenderer(
         c.drawBitmap(bmp, m, bmpPaint)
     }
 
-    /** Görsel videonun oranında değilse (ör. kare görsel, 16:9 video) hiçbir yeri kesilmeden sığdırılır; boşluk aynı görselin bulanık hâliyle dolar. */
-    private fun drawFitted(c: Canvas, bmp: Bitmap, e: Float, pulse: Float, alpha: Int) {
+    /** Görsel videonun oranında değilse (ör. kare görsel, 16:9 video) kişi kesilmeden sığdırılır (yeri bilinmiyorsa hiç kırpılmaz); boşluk aynı görselin bulanık hâliyle dolar. */
+    private fun drawFitted(c: Canvas, bmp: Bitmap, e: Float, pulse: Float, alpha: Int, sc: Scene) {
         val small = bgCache.get(bmp) ?: Bitmap.createScaledBitmap(bmp, max(4, bmp.width / 28), max(4, bmp.height / 28), true).also { bgCache.put(bmp, it) }
         val cover = max(W / small.width.toFloat(), H / small.height.toFloat()) * 1.05f
         bmpPaint.alpha = alpha
         c.drawBitmap(small, Matrix().apply { setScale(cover, cover); postTranslate((W - small.width * cover) / 2f, (H - small.height * cover) / 2f) }, bmpPaint)
         c.drawColor(Color.argb(alpha * 90 / 255, 0, 0, 0))
+        if (H > W && bmp.width > bmp.height && sc.subjectL >= 0) { // yatay görselden dik video: kişinin olduğu dilim
+            val (s, x, y) = Reframe.place(bmp.width, bmp.height, W, H, sc.subjectL, sc.subjectR)
+            val z = 1f + 0.025f * e + 0.01f * pulse
+            c.drawBitmap(bmp, Matrix().apply { setScale(s, s); postTranslate(x, y); postScale(z, z, W / 2f, H * 0.4f) }, bmpPaint)
+            return
+        }
         val s = min(W / bmp.width.toFloat(), H / bmp.height.toFloat()) * (0.95f + 0.04f * e) * (1f + 0.01f * pulse)
         val sw = bmp.width * s; val sh = bmp.height * s
         c.drawBitmap(bmp, Matrix().apply { setScale(s, s); postTranslate((W - sw) / 2f, (H - sh) / 2f) }, bmpPaint)

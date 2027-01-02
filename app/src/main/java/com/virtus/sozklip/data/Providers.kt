@@ -36,7 +36,7 @@ object Providers {
             "1. Hesap aç ve bakiye yükle.\n2. API Keys sayfasında \"Create new API key\"e bas.\n3. Anahtarı kopyalayıp yapıştır.",
             "deepseek-flash", paid = true),
         // ---- görsel ----
-        Provider("cloudflare", Kind.IMAGE, "Cloudflare Workers AI (FLUX)", "Ücretsiz: günde ~170 görsel", "https://dash.cloudflare.com/sign-up/workers-and-pages",
+        Provider("cloudflare", Kind.IMAGE, "Cloudflare Workers AI (FLUX)", "Ücretsiz: günde ~95 görsel", "https://dash.cloudflare.com/sign-up/workers-and-pages",
             "1. Ücretsiz Cloudflare hesabı aç ya da giriş yap.\n2. Sol menüde AI > Workers AI'yi aç.\n3. \"Use REST API\"ye bas.\n4. \"Account ID\"yi kopyalayıp Account ID alanına yapıştır.\n5. \"Create a Workers AI API Token\" > \"Create API Token\" > \"Copy API Token\"; bunu anahtar alanına yapıştır.",
             "@cf/black-forest-labs/flux-1-schnell", extraLabel = "Account ID", defOn = true),
         Provider("pollinations", Kind.IMAGE, "Pollinations (FLUX)", "Yedek", "https://enter.pollinations.ai",
@@ -70,7 +70,9 @@ object Providers {
     val whisper by lazy { helper("groq", "groq_whisper", "Groq Whisper", "whisper-large-v3-turbo") }
     val cfWhisper by lazy { helper("cloudflare", "cf_whisper", "Cloudflare Whisper", "@cf/openai/whisper-large-v3-turbo") }
     val cfText by lazy { helper("cloudflare", "cf_text", "Cloudflare Gemma", "@cf/google/gemma-4-26b-a4b-it") }
-    val helpers by lazy { listOf(geminiLite, whisper, cfWhisper, cfText) }
+    /** Gerçek 16:9/9:16 çizer ve karakter örneği kabul eder; flux-1-schnell yedeğidir (kare, örneksiz, yarı maliyet). */
+    val flux2 by lazy { helper("cloudflare", "cf_flux2", "Cloudflare FLUX.2", "@cf/black-forest-labs/flux-2-klein-4b", Kind.IMAGE) }
+    val helpers by lazy { listOf(geminiLite, whisper, cfWhisper, cfText, flux2) }
 
     // ---- katmanlar: her iş hangi servislerle, hangi sırayla ----
     /** Sözlerin kelime kelime zamanı. */
@@ -81,5 +83,5 @@ object Providers {
     val writing by lazy { all.filter { it.kind == Kind.TEXT }.let { t -> listOf(t.first(), geminiLite) + t.drop(1).filter { !it.paid } + cfText + t.filter { it.paid } } }
     /** Görsel denetimi: geniş hakkı olan önce, Flash'ın az hakkı en sona. */
     val looking by lazy { listOf(geminiLite, byId("mistral"), cfText, byId("gemini")) }
-    val drawing by lazy { all.filter { it.kind == Kind.IMAGE } }
+    val drawing by lazy { listOf(flux2) + all.filter { it.kind == Kind.IMAGE } }
 }

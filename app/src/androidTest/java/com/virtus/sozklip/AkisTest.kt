@@ -88,7 +88,7 @@ class AkisTest {
     private inner class Fake : Interceptor {
         @Volatile var hang = true          // Gemini Flash hiç yanıt vermez
         @Volatile var quota = 3            // Cloudflare bu kadar görselden sonra "günlük hak doldu" der
-        val hung = AtomicInteger(); val dropped = AtomicInteger(); val drawn = AtomicInteger(); val refused = AtomicInteger()
+        val hung = AtomicInteger(); val dropped = AtomicInteger(); val drawn = AtomicInteger(); val refused = AtomicInteger(); val anchored = AtomicInteger(); val characters = AtomicInteger()
         override fun intercept(chain: Interceptor.Chain): Response {
             val q = chain.request(); val url = q.url.toString()
             val body = Buffer().also { q.body?.writeTo(it) }.readUtf8()
@@ -107,14 +107,19 @@ class AkisTest {
                     gemini(when {
                         "find when each lyric line" in p -> (0 until 6).joinToString(",", "[", "]") { """{"i":$it,"s":${4 + it * 6},"e":${9 + it * 6}}""" }
                         "as a music video director" in p -> """{"summary":"A calm sea ballad.","tempo":"slow","sections":[{"s":0,"e":48,"type":"verse","mood":"longing","energy":4}]}"""
-                        "Scenes to direct" in p -> Regex("(?m)^#(\\d+) ").findAll(p).joinToString(",", """{"bible":"A woman in a red coat by the sea","scenes":[""", "]}") { """{"i":${it.groupValues[1]},"prompt":"scene number ${it.groupValues[1]} a woman walks along the shore","motion":"zoom_in"}""" }
-                        "quality checker" in p -> Regex("Image #(\\d+)").findAll(p).joinToString(",", "[", "]") { """{"i":${it.groupValues[1]},"text":false,"head":false}""" }
+                        "Scenes to direct" in p -> Regex("(?m)^#(\\d+) ").findAll(p).joinToString(",", """{"bible":"A woman in a red coat by the sea","scenes":[""", "]}") { """{"i":${it.groupValues[1]},"prompt":"scene number ${it.groupValues[1]} a woman walks along the shore","motion":"zoom_in","person":${it.groupValues[1] != "2"}}""" }
+                        "quality checker" in p -> Regex("Image #(\\d+)").findAll(p).joinToString(",", "[", "]") { """{"i":${it.groupValues[1]},"text":false,"head":false,"l":17,"r":31}""" }
                         else -> "Başlık: Deniz Feneri"
                     })
                 }
                 "api.groq.com" in url -> say(429, "{\"error\":{\"message\":\"Rate limit reached on requests per day (RPD). Please try again in 7m12s. https://console.groq.com/settings/billing\"}}")
                 "whisper" in url -> say(500, "{\"errors\":[{\"message\":\"internal error\"}]}")
-                "flux-1-schnell" in url -> {
+                "flux-2-klein-4b" in url -> {
+                    if ("Character reference picture" in body) { characters.incrementAndGet(); return say(200, JSONObject().put("result", JSONObject().put("image", Base64.encodeToString(File(picture(8)).readBytes(), Base64.NO_WRAP))).toString()) }
+                    val wide = Regex("name=\"width\"[\\s\\S]*?\\r\\n\\r\\n1360\\r\\n").containsMatchIn(body)
+                    val ref = "name=\"input_image_0\"" in body; val two = "scene number 2 " in body
+                    if (!wide || ref == two) return say(400, "{\"errors\":[{\"message\":\"test: beklenmeyen istek\"}]}")
+                    if (ref) anchored.incrementAndGet()
                     val n = Regex("scene number (\\d+)").find(body)?.groupValues?.get(1)?.toInt()
                     if (n == 1 && refused.getAndIncrement() == 0) return say(400, "{\"errors\":[{\"message\":\"Input prompt flagged\"}]}")
                     if (drawn.get() >= quota) return say(429, "{\"errors\":[{\"message\":\"you have used up your daily free allocation of 10,000 neurons\"}]}")
@@ -147,7 +152,12 @@ class AkisTest {
         tap("Devam"); find("Nerede paylaşacaksın"); shot("3-tarz")
         tap("Neon"); assertEquals(3, vm.styleIdx)
         tap("Reels"); assertEquals(Aspect.PORTRAIT, vm.aspect)
-        tap("YouTube"); tap("Sinematik"); assertEquals(0, vm.styleIdx)
+        tap("İkisi birden"); tap("Sinematik"); assertEquals(0, vm.styleIdx); assertTrue(vm.both && vm.aspect == Aspect.LANDSCAPE)
+        // referans görsel ver, kaldır; kutu yalnız referans yokken görünür
+        dev.findObject(By.scrollable(true))?.scroll(Direction.DOWN, 2f); find("Tüm görsellerde aynı karakter"); shot("3b-ayni-karakter"); assertTrue(vm.cast.same)
+        ui { vm.setReference(Uri.fromFile(File(picture(8)))) }; assertTrue(waitUntil(8_000) { !vm.busy && vm.cast.refPath != null })
+        find("Kaldır"); shot("3c-referans"); assertFalse(dev.hasObject(By.textContains("Tüm görsellerde")))
+        tap("Kaldır"); find("Tüm görsellerde aynı karakter"); assertNull(vm.cast.refPath)
 
         tap("Klibi hazırla"); assertTrue(waitUntil(10_000) { vm.screen == Screen.SCENES })
 
@@ -161,10 +171,15 @@ class AkisTest {
         tap("Kaldığı yerden sürdür"); Thread.sleep(1500)
         assertTrue("yeni iş çalışmıyor: ${vm.notice}", vm.busy && vm.running); assertTrue("Durdur düğmesi yok", dev.hasObject(By.text("Durdur")))
 
+        // karakter önce çizilir ve onay bekler; onaydan sonra sahneler onu örnek alır
+        assertTrue("karakter sorulmadı: ${vm.stage} ${vm.error}", waitUntil(90_000) { vm.askCharacter }); find("Klibin karakteri bu olsun mu"); shot("4b2-karakter-onayi")
+        assertEquals(0, net.drawn.get()); tap("Yeniden çiz"); assertTrue(waitUntil(20_000) { net.characters.get() == 2 && vm.askCharacter })
+        tap("Bu karakterle devam et")
+
         // 2) görsel hakkı yarıda dolar: neden açıkça söylenir, hazır sahneler durur
         assertTrue("iş bitmedi: ${vm.stage}", waitUntil(120_000) { !vm.busy })
         find("bugünkü hakkı doldu"); shot("4c-hak-doldu"); println("AKIS hak doldu iletisi: ${vm.error}")
-        assertEquals(3, vm.scenes.count { it.imagePath != null }); assertTrue(vm.scenes.all { it.prompt.startsWith("scene number") })
+        assertEquals(3, vm.scenes.count { it.imagePath != null }); assertFalse(vm.scenes[2].person); assertTrue(vm.scenes.all { it.prompt.startsWith("scene number") })
         val kept = vm.scenes.mapNotNull { it.imagePath }; val total = vm.scenes.size
         tapExact("Tamam"); find("Eksik sahneleri tamamla"); shot("4d-yarim")
         dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); Thread.sleep(1500); shot("4e-ayarlar-hak-doldu"); dev.pressBack()
@@ -176,6 +191,8 @@ class AkisTest {
         tap("Son projeye dön"); tap("Eksik sahneleri tamamla")
         assertTrue("tamamlanmadı: ${vm.stage}", waitUntil(120_000) { !vm.busy && vm.scenes.all { it.imagePath != null } })
         assertNull(vm.error); assertEquals(total, vm.scenes.size); assertTrue("hazır sahneler yeniden çizilmiş", vm.scenes.mapNotNull { it.imagePath }.containsAll(kept))
+        assertTrue("karakter örneği gitmedi: ${net.anchored.get()}", net.anchored.get() >= total - 2); assertEquals(2, net.characters.get())
+        assertTrue(vm.scenes.all { it.subjectL == 17 && it.subjectR == 31 })
         println("AKIS cizilen=${net.drawn.get()}/$total geri cevrilen=${net.refused.get()} bilgi=${vm.notice} motor=${vm.engineInfo}")
         find("sahne hazır"); shot("5-sahneler")
         assertEquals("onaysız görsel klasöre yazılmış: ${visible()}", 0, visible().size)
@@ -228,10 +245,16 @@ class AkisTest {
         find("Videoyu oluştur"); shot("6h-hepsi-onayli")
 
         tap("Videoyu oluştur"); assertTrue(waitUntil(5_000) { vm.screen == Screen.EXPORT }); Thread.sleep(2500); shot("7-video-hazirlaniyor")
-        waitUntil(420_000) { !vm.busy }
+        waitUntil(600_000) { !vm.busy }
         println("AKIS video: ${vm.outputUri} hata=${vm.error}")
         assertNotNull("video çıkmadı: ${vm.error}", vm.outputUri)
-        find("Paylaş"); shot("8-video")
+        assertEquals(listOf(Aspect.LANDSCAPE, Aspect.PORTRAIT), vm.outputs.map { it.first })
+        for ((a, u) in vm.outputs) android.media.MediaMetadataRetriever().run { // iki video da doğru ölçüde ve tam boy
+            setDataSource(app, u); val w = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)!!.toInt(); val ms = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
+            getFrameAtTime(7_000_000)?.let { b -> File(out, "9-kare-${a.name}.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            release(); assertEquals(a.w, w); assertTrue("süre $ms", ms in 46_000..50_000)
+        }
+        find("paylaş"); shot("8-video"); tap("Reels, TikTok 9:16"); assertEquals(1, vm.shown); shot("8b-dik")
 
         // adım çubuğu, yeni klip ve son projeye dönüş
         val n = vm.scenes.size

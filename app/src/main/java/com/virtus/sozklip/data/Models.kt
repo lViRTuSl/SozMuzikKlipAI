@@ -28,6 +28,11 @@ data class Scene(
     val checked: Boolean = false,
     /** Kullanıcı görseli onayladı: yalnız onaylı görseller telefonun görünen klasörüne yazılır; görsel değişince onay düşer. */
     val approved: Boolean = false,
+    /** Sahnede ana karakter var mı; manzara ve enstrüman sahnelerine karakter zorlanmaz. */
+    val person: Boolean = true,
+    /** Kişinin görseldeki sol ve sağ sınırı (yüzde): dik video buna göre kadrajlanır. Negatif: bilinmiyor; ikisi 50: kişi yok. */
+    val subjectL: Int = -1,
+    val subjectR: Int = -1,
 )
 
 /** İş bitince ya da durdurulunca "çiziliyor" görünen sahne kalmasın: görseli olan hazır, olmayan bekliyor sayılır. */

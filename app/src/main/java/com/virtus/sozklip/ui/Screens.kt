@@ -2,6 +2,7 @@ package com.virtus.sozklip.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
@@ -292,20 +293,24 @@ private fun StyleStep(vm: AppViewModel, openSettings: () -> Unit) {
         }
         Text("Nerede paylaşacaksın?", fontWeight = FontWeight.Black, fontSize = 20.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Aspect.LANDSCAPE to "YouTube", Aspect.PORTRAIT to "Reels, TikTok", Aspect.SQUARE to "Kare").forEach { (a, name) ->
-                val sel = vm.aspect == a
+            listOf(Triple(Aspect.LANDSCAPE, false, "YouTube"), Triple(Aspect.PORTRAIT, false, "Reels, TikTok"), Triple(Aspect.LANDSCAPE, true, "İkisi birden"), Triple(Aspect.SQUARE, false, "Kare")).forEach { (a, two, name) ->
+                val sel = vm.aspect == a && vm.both == two
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(if (sel) Accent.copy(alpha = 0.22f) else Card)
                     .border(2.dp, if (sel) BrandGradient else SolidColor(Color.Transparent), RoundedCornerShape(18.dp))
-                    .clickable { vm.aspect = a }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.height(42.dp), contentAlignment = Alignment.Center) {
-                        val m = maxOf(a.w, a.h)
-                        Box(Modifier.size((40f * a.w / m).dp, (40f * a.h / m).dp).border(2.dp, if (sel) Color.White else Muted, RoundedCornerShape(5.dp)))
+                    .clickable { vm.aspect = a; vm.both = two }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.height(42.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        (if (two) listOf(Aspect.LANDSCAPE, Aspect.PORTRAIT) else listOf(a)).forEach { f ->
+                            val m = maxOf(f.w, f.h); val side = if (two) 32f else 40f
+                            Box(Modifier.size((side * f.w / m).dp, (side * f.h / m).dp).border(2.dp, if (sel) Color.White else Muted, RoundedCornerShape(5.dp)))
+                        }
                     }
-                    Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text(a.label, fontSize = 12.sp, color = Muted)
+                    Text(name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(if (two) "2 video" else a.label, fontSize = 12.sp, color = Muted)
                 }
             }
         }
+        if (vm.both) Text("Aynı görsellerden hem yatay hem dik video çıkar, ek görsel hakkı harcanmaz.", fontSize = 13.sp, color = Muted)
+        CharacterPanel(vm)
         val hasLyrics = vm.lyricsText.isNotBlank()
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -330,10 +335,67 @@ private fun StyleStep(vm: AppViewModel, openSettings: () -> Unit) {
     }
 }
 
+/** Klibin karakteri: referans görsel verilir; verilmezse "aynı karakter" kutusu görünür. */
+@Composable
+private fun CharacterPanel(vm: AppViewModel) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> u?.let { vm.setReference(it) } }
+    val ask = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val ref = vm.cast.refPath
+    Panel {
+        Text("Klibin karakteri", fontWeight = FontWeight.Bold)
+        if (ref != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(java.io.File(ref), "Referans görsel", Modifier.size(72.dp).clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Sahnelerdeki karakter bu görsele benzeyecek", fontSize = 13.sp)
+                Row {
+                    TextButton(ask, enabled = !vm.busy, contentPadding = PaddingValues(end = 14.dp)) { Text("Değiştir") }
+                    TextButton({ vm.clearReference() }, enabled = !vm.busy) { Text("Kaldır") }
+                }
+            }
+        } else {
+            FilledTonalButton(ask, Modifier.fillMaxWidth(), enabled = !vm.busy) {
+                Icon(Icons.Outlined.AddPhotoAlternate, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Referans görsel ver")
+            }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = !vm.busy) { vm.keepSame(!vm.cast.same) }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(vm.cast.same, { vm.keepSame(it) }, enabled = !vm.busy)
+                Column(Modifier.weight(1f)) {
+                    Text("Tüm görsellerde aynı karakter olsun", fontSize = 14.sp)
+                    Text("Önce karakter çizilir, sen onaylayınca sahneler ona göre hazırlanır", fontSize = 12.sp, color = Muted)
+                }
+            }
+        }
+        Text(if (ref != null) "Bu görsel çizim için Cloudflare'e gönderilir. Çizilen sahneleri denetleyen servisler de görür." else "Vereceğin görsel çizim için Cloudflare'e gönderilir.", fontSize = 12.sp, color = Muted)
+    }
+}
+
 // ---------- 3. sahneler ----------
+
+/** Çizilen karakter onaya sunulur; sahneler ondan sonra çizilir. */
+@Composable
+private fun CharacterStep(vm: AppViewModel) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> u?.let { vm.setReference(it, go = true) } }
+    StepPage({
+        Text("Klibin karakteri bu olsun mu?", fontWeight = FontWeight.Black, fontSize = 20.sp)
+        Text("Onaylarsan bütün sahnelerde bu kişi görünür.", fontSize = 13.sp, color = Muted)
+        vm.cast.drawnPath?.let {
+            AsyncImage(java.io.File(it), "Çizilen karakter", Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(24.dp)), contentScale = ContentScale.Fit)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SheetAction("Yeniden çiz", Icons.Outlined.Refresh, true, Modifier.weight(1f)) { vm.redrawCharacter() }
+            SheetAction("Görselimi ver", Icons.Outlined.AddPhotoAlternate, true, Modifier.weight(1f)) {
+                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+        }
+    }) {
+        GradientButton("Bu karakterle devam et", icon = Icons.Filled.Check) { vm.approveCharacter() }
+        TextButton({ vm.skipCharacter() }, Modifier.fillMaxWidth()) { Text("Aynı karakter olmasın, sürdür") }
+    }
+}
 
 @Composable
 private fun ScenesStep(vm: AppViewModel, open: (Int) -> Unit) {
+    if (vm.askCharacter) { CharacterStep(vm); return }
     var info by remember { mutableStateOf(false) }
     val missing = vm.scenes.count { it.imagePath == null }
     val failed = vm.scenes.count { it.status == SceneStatus.FAILED && it.imagePath != null }
@@ -421,14 +483,14 @@ private fun VideoStep(vm: AppViewModel) {
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
     val uri = vm.outputUri
-    if (uri == null) {
+    if (uri == null || vm.running) {
         Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
             if (vm.busy) {
                 Box(contentAlignment = Alignment.Center) {
                     CircularProgressIndicator({ vm.progress }, Modifier.size(180.dp), strokeWidth = 12.dp)
                     Text("%${(vm.progress * 100).toInt()}", fontSize = 34.sp, fontWeight = FontWeight.Black)
                 }
-                Text(vm.stage)
+                Text(vm.stage, textAlign = TextAlign.Center)
                 TextButton({ vm.goBack(Screen.SCENES) }) { Text("Durdur") }
             } else {
                 Text("Video tamamlanmadı", fontWeight = FontWeight.Black, fontSize = 20.sp)
@@ -440,13 +502,19 @@ private fun VideoStep(vm: AppViewModel) {
     StepPage({
         val player = remember(uri) { ExoPlayer.Builder(ctx).build().apply { setMediaItem(MediaItem.fromUri(uri)); prepare() } }
         DisposableEffect(player) { onDispose { player.release() } }
-        val ratio = vm.aspect.w / vm.aspect.h.toFloat()
+        val kind = vm.outputs[vm.shown].first
+        val ratio = kind.w / kind.h.toFloat()
+        if (vm.outputs.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            vm.outputs.forEachIndexed { i, (a, _) ->
+                FilterChip(vm.shown == i, { vm.shown = i }, { Text(if (a == Aspect.LANDSCAPE) "YouTube 16:9" else "Reels, TikTok 9:16") })
+            }
+        }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             AndroidView({ PlayerView(it) }, (if (ratio < 1) Modifier.height(440.dp).aspectRatio(ratio, true) else Modifier.fillMaxWidth().aspectRatio(ratio)).clip(RoundedCornerShape(20.dp)),
                 update = { it.player = player })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.CheckCircle, null, tint = Good); Spacer(Modifier.width(8.dp)); Text("Klibin galeriye kaydedildi")
+            Icon(Icons.Filled.CheckCircle, null, tint = Good); Spacer(Modifier.width(8.dp)); Text(if (vm.outputs.size > 1) "İki videon da galeriye kaydedildi" else "Klibin galeriye kaydedildi")
         }
         vm.social?.let { s ->
             Panel {
@@ -458,7 +526,7 @@ private fun VideoStep(vm: AppViewModel) {
             }
         }
     }) {
-        GradientButton("Paylaş", icon = Icons.Filled.Share) { vm.shareIntent()?.let(ctx::startActivity) }
+        GradientButton(if (vm.outputs.size > 1) "Seçili videoyu paylaş" else "Paylaş", icon = Icons.Filled.Share) { vm.shareIntent()?.let(ctx::startActivity) }
         TextButton({ vm.newClip() }, Modifier.fillMaxWidth()) { Text("Yeni klip yap") }
     }
 }

@@ -49,7 +49,7 @@ class Prefs(ctx: Context) {
     /** Zincirde kısa süreli (≤5 dk) sınırda bekleyenler ve açılacakları an. */
     fun cooling(chain: List<Provider>): List<Pair<Provider, Long>> = chain.filter { usable(it) && exhausted(it) }
         .map { it to exhaustedUntil(it) }.filter { it.second - System.currentTimeMillis() <= 300_000 }
-    fun active(kind: Kind): List<Provider> = ready(if (kind == Kind.TEXT) Providers.writing else Providers.all.filter { it.kind == kind })
+    fun active(kind: Kind): List<Provider> = ready(when (kind) { Kind.TEXT -> Providers.writing; Kind.IMAGE -> Providers.drawing; else -> Providers.all.filter { it.kind == kind } })
     fun recentFail(pr: Provider): Boolean = trouble(pr) != null && System.currentTimeMillis() - p.getLong("ut_" + pr.id, 0) < 15 * 60_000
 
     /** Son hata; başarılı bir istekte silinir, geçici olanlar 15 dakika sonra unutulur. */
@@ -78,6 +78,11 @@ class Prefs(ctx: Context) {
     private fun today() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
     fun usedToday(pr: Provider): Int = if (p.getString("ud_" + pr.id, "") == today()) p.getInt("uc_" + pr.id, 0) else 0
     fun countUse(pr: Provider) = p.edit().putString("ud_" + pr.id, today()).putInt("uc_" + pr.id, usedToday(pr) + 1).putString("ue_" + pr.id, "").apply()
+    /** Cloudflare'in bütün modelleri tek günlük havuzdan (10.000 nöron, 00:00 UTC'de yenilenir) harcar. */
+    fun spend(neurons: Int) = synchronized(this) { p.edit().putString("nd", today()).putInt("nc", spent() + neurons).apply() }
+    private fun spent(): Int = if (p.getString("nd", "") == today()) p.getInt("nc", 0) else 0
+    /** Bugün yaklaşık kaç FLUX.2 görseli daha çizilebilir. */
+    fun imagesLeft(): Int = ((10_000 - spent()) / 109).coerceAtLeast(0)
     fun exhausted(pr: Provider): Boolean = p.getLong("ux_" + pr.id, 0) > System.currentTimeMillis()
     fun exhaustedUntil(pr: Provider): Long = p.getLong("ux_" + pr.id, 0)
     /** Kota bitti: servisin söylediği süre kadar, söylemediyse günlük sıfırlanmasına kadar atlanır (Gemini: Pasifik gece yarısı ≈ 08:00 UTC, diğerleri 00:00 UTC). */

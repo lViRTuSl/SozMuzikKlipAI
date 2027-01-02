@@ -18,6 +18,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CoreTest {
+    // karakter: referans ya da onaylı çizim örnek olur; kişisiz sahneye karakter zorlanmaz; eski proje eskisi gibi sürer
+    @Test fun character() {
+        assertNull(Cast(drawnPath = "/k.jpg").anchor); assertTrue(Cast().needsDrawing); assertFalse(Cast(same = false).needsDrawing)
+        assertEquals("/k.jpg", Cast(drawnPath = "/k.jpg", drawnOk = true).anchor)
+        val ref = Cast(refPath = "/r.jpg", drawnPath = "/k.jpg", drawnOk = true); assertEquals("/r.jpg", ref.anchor); assertFalse(ref.needsDrawing)
+        val plan = Planner.parsePlan("""{"bible":"B","scenes":[{"i":0,"prompt":"a","person":true},{"i":1,"prompt":"empty sea","person":false}]}""", listOf(Scene(0, 0, 1, ""), Scene(1, 1, 2, "")))
+        assertTrue(plan.scenes[0].person); assertFalse(plan.scenes[1].person)
+        val long = "She wears a red coat. ".repeat(80)
+        val a = Planner.finalPrompt(plan.scenes[0], long, "s", Aspect.LANDSCAPE, anchored = true); val b = Planner.finalPrompt(plan.scenes[1], long, "s", Aspect.LANDSCAPE, anchored = true)
+        assertTrue(a.startsWith(Planner.SAME_PERSON) && a.contains("red coat") && a.endsWith(Planner.NO_TEXT) && a.length <= Planner.MAX_PROMPT)
+        assertTrue("image 0" !in b && "red coat" !in b && "without any people" in b && b.endsWith(Planner.NO_TEXT))
+        assertTrue(Planner.castBlock("") in Planner.planPrompt("A", "s", "", Aspect.LANDSCAPE, emptyList(), plan.scenes, cast = Planner.castBlock("")))
+        val snap = Snapshot("a", "b", 1, "", "", 0, Aspect.LANDSCAPE, true, "", "", emptyList(), listOf(plan.scenes[1].copy(subjectL = 20, subjectR = 40)), cast = ref, both = true)
+        val back = ProjectJson.read(ProjectJson.write(snap)); assertEquals(ref, back.cast); assertTrue(back.both); assertEquals(snap.scenes[0], back.scenes[0])
+        val old = ProjectJson.read("""{"scenes":[{"id":0,"s":0,"e":5,"prompt":"p"}]}"""); assertFalse(old.cast.same); assertFalse(old.both); assertTrue(old.scenes[0].person)
+        assertEquals(mapOf(0 to (35 to 58), 1 to (50 to 50)), SceneAudit.subjects("""[{"i":0,"l":35,"r":58},{"i":1,"l":-1,"r":-1},{"i":2,"l":70,"r":20},{"i":3,"text":false}]""", listOf(0, 1, 2, 3)))
+    }
+
     // istek durdurulunca bağlantı hemen kesilir; yanıt vermeyen servis süre sınırında bırakılır
     @Test fun fetchStops() {
         java.net.ServerSocket(0).use { srv -> // bağlantıyı kabul eder, hiç yanıt vermez

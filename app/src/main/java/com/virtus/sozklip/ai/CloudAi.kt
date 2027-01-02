@@ -19,7 +19,10 @@ import java.net.URLEncoder
 /** Tüm bulut sağlayıcılarına tek kapıdan erişim (metin, görsel, video). */
 class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     private val json = "application/json".toMediaType()
-    private companion object { const val TEXT_SEC = 90L; const val AUDIO_SEC = 120L; const val IMAGE_SEC = 75L; const val CHECK_SEC = 20L }
+    private companion object { const val TEXT_SEC = 90L; const val AUDIO_SEC = 120L; const val IMAGE_SEC = 75L; const val CHECK_SEC = 20L
+        /** Bir isteğin yaklaşık maliyeti (Cloudflare fiyat sayfası, 2 Ocak 2027). */
+        val NEURONS = mapOf("cf_flux2" to 109, "cloudflare" to 58, "cf_text" to 100, "cf_whisper" to 170)
+    }
 
     private fun errText(s: String?): String = runCatching {
         val o = JSONObject(s ?: "")
@@ -49,7 +52,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
 
     /** Her çağrıyı sayar; kota/bakiye hatasında servisi yenilenme anına kadar "bitti" işaretler. Durdurma servis hatası değildir. */
     private suspend fun <T> track(pr: Provider, block: suspend () -> T): T = try {
-        withContext(Dispatchers.Default) { block() }.also { prefs.countUse(pr) } // büyük ses/görsel gövdeleri ekranı dondurmasın
+        withContext(Dispatchers.Default) { block() }.also { prefs.countUse(pr); if (pr.host == "cloudflare") prefs.spend(NEURONS[pr.id] ?: 58) } // büyük ses/görsel gövdeleri ekranı dondurmasın
     } catch (e: CancellationException) { throw e
     } catch (e: Exception) {
         val code = (e as? HttpError)?.code ?: (e as? GeminiException)?.code ?: 0
@@ -67,7 +70,8 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     /** read: yanıtı okur; okunamayan yanıt da servisin hatası sayılır ve sıradaki servise geçilir. */
     suspend fun <T> text(pr: Provider, prompt: String, json: Boolean = true, read: (String) -> T): T = track(pr) { odd { read(textRaw(pr, prompt, json)) } }
     private inline fun <T> odd(block: () -> T): T = try { block() } catch (e: org.json.JSONException) { throw OddAnswer("yanıt okunamadı") }
-    suspend fun image(pr: Provider, prompt: String, w: Int, h: Int, seed: Int): ByteArray = track(pr) { imageRaw(pr, prompt, w, h, seed) }
+    /** ref: karakter örneği (512 pikselden küçük JPEG); yalnız FLUX.2 kullanır. */
+    suspend fun image(pr: Provider, prompt: String, w: Int, h: Int, seed: Int, ref: ByteArray? = null): ByteArray = track(pr) { imageRaw(pr, prompt, w, h, seed, ref) }
     suspend fun video(pr: Provider, image: ByteArray, prompt: String, aspect: String, onWait: (String) -> Unit): ByteArray =
         track(pr) { videoRaw(pr, image, prompt, aspect, onWait) }
 
@@ -139,7 +143,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     }
 
     // ================= GÖRSEL =================
-    private suspend fun imageRaw(pr: Provider, prompt: String, w: Int, h: Int, seed: Int): ByteArray {
+    private suspend fun imageRaw(pr: Provider, prompt: String, w: Int, h: Int, seed: Int, ref: ByteArray?): ByteArray {
         val key = prefs.key(pr); val model = prefs.model(pr)
         val land = w > h; val square = w == h
         val ratio = if (square) "1:1" else if (land) "16:9" else "9:16"
@@ -147,6 +151,16 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
             "cloudflare" -> jpost("https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/ai/run/$model",
                 JSONObject().put("prompt", prompt.take(2000)).put("steps", 4), "Authorization" to "Bearer $key") // şema "seed" kabul etmiyor
                 .optJSONObject("result")?.optString("image").orEmpty().let { Base64.decode(it, Base64.DEFAULT) }
+            "cf_flux2" -> {
+                // 1 megapiksele kadar en düşük ücret: 1360x768 = 1,04 MP; ölçüler 16'nın katı
+                val (iw, ih) = if (square) 1024 to 1024 else if (land) 1360 to 768 else if (h * 10 > w * 17) 768 to 1360 else 832 to 1216
+                val form = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("prompt", prompt)
+                    .addFormDataPart("width", "$iw").addFormDataPart("height", "$ih").addFormDataPart("seed", "$seed")
+                if (ref != null) form.addFormDataPart("input_image_0", "karakter.jpg", ref.toRequestBody("image/jpeg".toMediaType()))
+                JSONObject(String(exec(Request.Builder().url("https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/ai/run/$model").post(form.build())
+                    .header("Authorization", "Bearer $key").build())))
+                    .let { o -> (o.optJSONObject("result") ?: o).optString("image") }.let { Base64.decode(it, Base64.DEFAULT) }
+            }
             "pollinations" -> {
                 val k = minOf(1.0, 1440.0 / maxOf(w, h))
                 val q = URLEncoder.encode(prompt.take(1500), "UTF-8").replace("+", "%20")

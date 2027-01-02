@@ -18,10 +18,10 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, notify: (Strin
 
     fun reset() = chain.reset()
 
-    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, freeOnly: Boolean = false): String =
-        chain.run(300_000, { !freeOnly || !it.paid }) { pr ->
+    suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, freeOnly: Boolean = false, ref: ByteArray? = null, only: Provider? = null): String =
+        chain.run(300_000, { (!freeOnly || !it.paid) && (only == null || it.id == only.id) }) { pr ->
             pace(pr)
-            val b = ai.image(pr, prompt, w, h, seed)
+            val b = ai.image(pr, prompt, w, h, seed, ref)
             withContext(Dispatchers.IO) { if (!isImage(b)) throw OddAnswer("görsel gelmedi"); out.writeBytes(b) }
             pr.name
         }.first

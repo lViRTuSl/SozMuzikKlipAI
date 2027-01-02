@@ -11,8 +11,8 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 37
-        versionName = "0.12.0"
+        versionCode = 38
+        versionName = "0.13.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // CI, kendini güncellemeyi denemek için eski numaralı bir kopya derler: -Pdeneme
         if (project.hasProperty("deneme")) { versionCode = 1; versionName = "0.0.1" }

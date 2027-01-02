@@ -54,6 +54,16 @@ class WorkService : Service() {
                 .setContentIntent(open).apply { if (p in 0..100) setProgress(100, p, false) else setProgress(0, 0, true) }.build()
         }
 
+        /** İş kullanıcıyı bekliyorsa haber verir; dokununca uygulama açılır. */
+        fun tell(ctx: Context, text: String) { runCatching {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CH + "_soru", "Onay bekleyenler", NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            nm.notify(ID + 1, NotificationCompat.Builder(ctx, CH + "_soru").setSmallIcon(android.R.drawable.ic_menu_gallery)
+                .setContentTitle("SözMüZiK KliP AI").setContentText(text).setAutoCancel(true).setContentIntent(open).build())
+        } }
+
         fun start(ctx: Context, text: String) {
             if (running) return
             running = runCatching {

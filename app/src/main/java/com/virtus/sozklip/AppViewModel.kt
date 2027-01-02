@@ -64,6 +64,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var styleIdx by mutableStateOf(0)
     var aspect by mutableStateOf(Aspect.LANDSCAPE)
     var karaoke by mutableStateOf(true)
+    /** 16:9 üretimden ayrıca dik (Reels/TikTok) video da çıksın. */
+    var both by mutableStateOf(false)
+    /** Klibin karakteri: referans görsel ya da çizilip onaylanan karakter. */
+    var cast by mutableStateOf(Cast()); private set
+    /** Çizilen karakter kullanıcının onayını bekliyor; sahneler ondan sonra çizilir. */
+    val askCharacter get() = !busy && hasScenes && cast.needsDrawing && cast.drawnPath != null && scenes.any { it.person && it.imagePath == null }
     var scenes by mutableStateOf(listOf<Scene>())
     /** Bir iş sürüyor mu. Yalnız [runner] değiştirir; ekrandaki "Hazırlanıyor / Yarım kaldı" ve "Durdur" buna bakar. */
     var busy by mutableStateOf(false); private set
@@ -72,7 +78,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var stage by mutableStateOf("")
     var progress by mutableStateOf(0f)
     var error by mutableStateOf<String?>(null)
-    var outputUri by mutableStateOf<Uri?>(null)
+    /** Hazır videolar (bir ya da iki biçim) ve ekranda seçili olanı. */
+    var outputs by mutableStateOf(listOf<Pair<Aspect, Uri>>())
+    var shown by mutableStateOf(0)
+    val outputUri get() = outputs.getOrNull(shown)?.second
     var social by mutableStateOf<String?>(null)
     var engineInfo by mutableStateOf("")
     /** Bir servis hata verip sıradakine geçildiğinde kısa bilgi. */
@@ -131,7 +140,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val snap = runCatching { ProjectJson.read(projectFile.readText()) }.getOrNull() ?: return
         fresh = false; projectTitle = snap.songTitle
         songName = snap.songName; songTitle = snap.songTitle; songDurationMs = snap.durationMs; lyricsText = snap.lyricsText
-        extraPrompt = snap.extraPrompt; styleIdx = snap.styleIdx.coerceIn(0, STYLES.lastIndex); aspect = snap.aspect; karaoke = snap.karaoke
+        extraPrompt = snap.extraPrompt; styleIdx = snap.styleIdx.coerceIn(0, STYLES.lastIndex); aspect = snap.aspect; karaoke = snap.karaoke; both = snap.both
+        cast = snap.cast.let { c -> c.copy(refPath = c.refPath?.takeIf { File(it).exists() }, drawnPath = c.drawnPath?.takeIf { File(it).exists() }) }.let { if (it.drawnPath == null) it.copy(drawnOk = false) else it }
         bible = snap.bible; engineInfo = snap.engineInfo; lines = snap.lines; mood = snap.mood
         scenes = snap.scenes.map { sc -> if (sc.imagePath != null && !File(sc.imagePath).exists()) sc.copy(imagePath = null, status = SceneStatus.PENDING, error = null, approved = false) else sc }
         timed = snap.timed; canResume = true
@@ -144,7 +154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persist() {
         if (!canResume || fresh) return
-        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes, mood, timed)
+        val snap = Snapshot(songName, songTitle, songDurationMs, lyricsText, extraPrompt, styleIdx, aspect, karaoke, bible, engineInfo, lines, scenes, mood, timed, cast, both)
         saveJob?.cancel()
         saveJob = viewModelScope.launch(saver) {
             delay(700)
@@ -163,7 +173,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun newClip() {
         if (busy) return
         if (!fresh) {
-            fresh = true; analysis = null; songName = ""; songTitle = ""; songDurationMs = 0; lyricsText = ""; extraPrompt = ""
+            fresh = true; analysis = null; songName = ""; songTitle = ""; songDurationMs = 0; lyricsText = ""; extraPrompt = ""; cast = Cast(); both = false
         }
         screen = Screen.HOME
     }
@@ -172,7 +182,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Yeni projede eski görselleri, video karelerini ve kaydı siler (telefon dolmasın). */
     private fun cleanWork() {
-        work.listFiles()?.forEach { if (it.name != "song.mp3") it.deleteRecursively() }
+        val keep = listOfNotNull("song.mp3", cast.refPath?.let { File(it).name })
+        work.listFiles()?.forEach { if (it.name !in keep) it.deleteRecursively() }
         File(ctx.cacheDir, "klip.mp4").delete()
     }
 
@@ -221,7 +232,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.active(Kind.IMAGE).isEmpty() -> "Görsel servislerinin hakkı şimdilik dolu, ayrıntı için dokun" to true
             !prefs.usable(gemini) -> "Ücretsiz Gemini anahtarını ekle, sahneler sözlerin anlamına göre yazılsın" to true
             prefs.active(Kind.TEXT).isEmpty() -> "Metin servislerinin hakkı şimdilik dolu, sahneler basit yazılır" to true
-            prefs.usable(cf) && !prefs.exhausted(cf) -> "Yapay zekâ hazır · bugün ~${(170 - prefs.usedToday(cf)).coerceAtLeast(0)} görsel hakkı" to false
+            prefs.usable(cf) && !prefs.exhausted(cf) -> "Yapay zekâ hazır · bugün ~${prefs.imagesLeft()} görsel hakkı" to false
             else -> "Yapay zekâ hazır" to false
         }
     }
@@ -233,11 +244,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val img = prefs.active(Kind.IMAGE).firstOrNull() ?: return "Etkin görsel servisi yok; Ayarlar'dan birini aç"
         val perImg = 4 // aynı anda birkaç sahne çizilir
         val vid = prefs.active(Kind.VIDEO).firstOrNull()
-        val sec = n * perImg + (if (vid != null) n * 90 else 0) + songDurationMs / 1000 + 40
+        val sec = n * perImg + (if (vid != null) n * 90 else 0) + songDurationMs / 1000 * (if (both) 2 else 1) + 40
         val parts = mutableListOf("Yaklaşık $n sahne", "${(sec + 59) / 60} dk")
-        if (img.id == "cloudflare") {
-            val left = (170 - prefs.usedToday(img)).coerceAtLeast(0)
-            if (left < n) parts += "bugünkü görsel hakkı ~$left, kalanı sıradaki servisle"
+        if (img.host == "cloudflare") {
+            val left = prefs.imagesLeft()
+            if (left < n) parts += "bugünkü görsel hakkı ~$left, kalanı yarın tamamlanabilir"
         }
         if (vid != null) parts += "AI video: ${vid.name} (~${"%.2f".format(n * 0.15)} $)"
         return parts.joinToString(" · ")
@@ -318,13 +329,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun buildScenes() {
         if (analysis == null) { error = "Önce MP3 seç"; return }
         launchWork {
-            screen = Screen.SCENES; outputUri = null; stage = "Hazırlanıyor…"
+            screen = Screen.SCENES; outputs = emptyList(); stage = "Hazırlanıyor…"
             canResume = false; saveJob?.cancelAndJoin()
             withContext(Dispatchers.IO) {
                 if (nextSong.exists()) { songFile.delete(); nextSong.renameTo(songFile) }
                 cleanWork()
             }
-            scenes = emptyList(); lines = emptyList(); timed = false; bible = ""; engineInfo = ""
+            scenes = emptyList(); lines = emptyList(); timed = false; bible = ""; engineInfo = ""; cast = Cast(cast.same, cast.refPath, cast.refLook)
             fresh = false; projectTitle = songTitle; canResume = true; persist()
             produce()
         }
@@ -358,8 +369,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (scenes.isEmpty()) scenes = Planner.segment(lines, an.durationMs, an.beatsMs)
         persist()
-        // 3) sahne tarifleri, 4) görseller, 5) denetim ve isteğe bağlı videolar
+        // 3) sahne tarifleri, 4) karakter ve görseller, 5) denetim ve isteğe bağlı videolar
+        readReference()
         writePrompts()
+        if (cast.needsDrawing && scenes.any { it.person && it.imagePath == null } && drawCharacter()) return // onaydan sonra sürer
         drawImages(scenes.filter { it.imagePath == null || it.status == SceneStatus.FAILED }.map { it.id })
         auditImages()
         makeVideos(scenes.filter { !it.userPhoto && !it.approved }.map { it.id })
@@ -374,16 +387,82 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val who = LinkedHashSet<String>(); var done = 0
         stage = "Sözlerin duygusu sahnelere çevriliyor (0/$all)…"
         val plain = Planner.writeMissing({ p, read -> askText(p, read).let { who += it.second; it.first } },
-            songTitle, style, extraPrompt, aspect, lines, scenes, bible, mood) { b, part ->
+            songTitle, style, extraPrompt, aspect, lines, scenes, bible, mood, if (cast.refPath != null) Planner.castBlock(cast.refLook) else "") { b, part ->
             bible = b; done += part.size
             stage = "Sözlerin duygusu sahnelere çevriliyor (${done.coerceAtMost(all)}/$all)…"
             val by = part.associateBy { it.id }
-            scenes = scenes.map { s -> by[s.id]?.let { s.copy(prompt = it.prompt, motion = it.motion) } ?: s }
+            scenes = scenes.map { s -> by[s.id]?.let { s.copy(prompt = it.prompt, motion = it.motion, person = it.person) } ?: s }
             persist()
         }
         if (who.isNotEmpty()) note("Metin: ${who.joinToString(", ")}")
         if (plain > 0) { note("Yedek tarif: $plain sahne"); notice = "$plain sahne basit tarifle çiziliyor: metin servisleri şu an yanıt vermedi" }
     }
+
+    /** Referanstaki kişinin görünüşünü bir kez yazıya döker (yalnız Cloudflare'e sorulur); olmazsa tarifler görünüşten söz etmez. */
+    private suspend fun readReference() {
+        val path = cast.refPath ?: return
+        if (cast.refLook.isNotBlank() || scenes.none { Planner.needsPrompt(it, style, extraPrompt) }) return
+        stage = "Referans görseldeki karakter inceleniyor…"
+        val jpg = withContext(Dispatchers.IO) { smallJpeg(path, 768) }
+        extra(listOf(Providers.cfText)) { pr ->
+            ai.look(pr, listOf(0 to jpg), Planner.LOOK_PROMPT.trim()) { org.json.JSONObject(GeminiCloud.cleanJson(it)).getString("look").trim().take(400) }
+        }?.first?.let { if (cast.refPath == path) { cast = cast.copy(refLook = it); persist() } }
+    }
+
+    /** Karakteri çizip onaya sunar. false: örnek kabul eden servis şu an yok, üretim karakter örneği olmadan sürer. */
+    private suspend fun drawCharacter(again: Boolean = false): Boolean {
+        if (cast.drawnPath != null && !again) return true
+        stage = "Klibin karakteri çiziliyor…"
+        val f = File(work, "karakter_${System.currentTimeMillis()}.jpg")
+        try { images.generate(Planner.characterPrompt(bible, style), 832, 1216, (1..999_999).random(), f, only = Providers.flux2) }
+        catch (e: Offline) { throw e }
+        catch (e: ServicesDown) { if (again) throw Tell("Karakter şu an yeniden çizilemedi: ${prefs.problem(Providers.flux2) ?: "servis yanıt vermedi"}. Eldekiyle sürdürebilirsin."); notice = "Karakter örneği çizilemedi, sahnelerde benzerlik düşebilir"; return false }
+        catch (e: ItemFailed) { if (again) throw Tell("Karakter yeniden çizilemedi: servis ${e.trouble.text}. Eldekiyle sürdürebilirsin."); notice = "Karakter örneği çizilemedi, sahnelerde benzerlik düşebilir"; return false }
+        cast.drawnPath?.let { File(it).delete() }
+        cast = cast.copy(drawnPath = f.path, drawnOk = false); persist()
+        WorkService.tell(ctx, "Klibinin karakteri hazır, onayını bekliyor")
+        return true
+    }
+
+    fun approveCharacter() { if (busy) return; cast = cast.copy(drawnOk = true); persist(); continueWork() }
+    fun redrawCharacter() { launchWork { images.reset(); drawCharacter(again = true) } }
+    /** "Aynı karakter" kutusu; üretim sırasında kapatılırsa sahneler örneksiz çizilir. */
+    fun keepSame(on: Boolean) { if (busy) return; cast = cast.copy(same = on); persist() }
+    fun skipCharacter() { keepSame(false); continueWork() }
+
+    /** go: karakter onayı beklenirken verildi, üretim hemen bu görselle sürsün. */
+    fun setReference(uri: Uri, go: Boolean = false) { launchWork(long = go) {
+        stage = "Referans görsel hazırlanıyor…"
+        val f = File(work, "referans_${System.currentTimeMillis()}.jpg")
+        try { withContext(Dispatchers.IO) { PhotoImport.toJpeg(ctx, uri, f) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            f.delete(); throw Tell("Bu görsel açılamadı, başka bir görsel seç.")
+        }
+        cast = cast.copy(refPath = f.path, refLook = "")
+        recast(); persist()
+        if (go) produce()
+    } }
+    fun clearReference() { if (busy) return; cast = cast.copy(refPath = null, refLook = ""); recast(); persist() }
+
+    /** Karakter değişti: henüz çizilmemiş sahnelerin tarifi yeni karaktere göre yeniden yazılır, çizilmiş olanlara dokunulmaz. */
+    private fun recast() {
+        if (fresh || scenes.isEmpty()) return
+        bible = ""; scenes = scenes.map { if (it.imagePath == null) it.copy(prompt = "") else it }
+    }
+
+    /** Çizime eklenecek karakter örneği (512 pikselden küçük JPEG). */
+    private suspend fun anchorJpeg(): ByteArray? {
+        val p = cast.anchor ?: return null
+        anchorCache?.let { if (it.first == p) return it.second }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val src = smallJpeg(p, 504).let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                val k = 504f / maxOf(src.width, src.height)
+                val b = if (k < 1) Bitmap.createScaledBitmap(src, (src.width * k).toInt().coerceAtLeast(1), (src.height * k).toInt().coerceAtLeast(1), true) else src
+                java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+            }.getOrNull()
+        }?.also { anchorCache = p to it }
+    }
+    private var anchorCache: Pair<String, ByteArray>? = null
 
     /** Görselleri birkaç koldan çizer. Aksayan sahneler kısa aradan sonra bir kez daha, sade tarifle denenir; servis kalmadıysa nedenini söyleyip durur. */
     private suspend fun drawImages(ids: List<Int>) {
@@ -417,7 +496,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             left = (failed + queue).sorted()
-            if (left.isEmpty()) return
+            if (left.isEmpty()) {
+                val other = scenes.count { it.id in ids && it.person && it.source.isNotEmpty() && !it.source.startsWith(Providers.flux2.name) }
+                if (cast.anchor != null && other > 0) notice = "$other sahne yedek modelle çizildi, karakter benzerliği düşebilir"
+                return
+            }
             val gone: ServicesDown? = down
             if (gone is Offline) throw gone
             if (gone != null && (round == 1 || !gone.temporary || prefs.active(Kind.IMAGE).isEmpty()))
@@ -431,9 +514,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Sahnenin görselini üretir; yeni görsel gelmeden eskisi silinmez. */
     private suspend fun makeImage(s: Scene, prompt: String, seed: Int, freeOnly: Boolean = false) {
         val f = File(work, "scene_${s.id}_${System.currentTimeMillis()}.jpg")
-        val src = images.generate(Planner.finalPrompt(s.copy(prompt = prompt), bible, style, aspect), aspect.w, aspect.h, seed, f, freeOnly)
+        val ref = if (s.person) anchorJpeg() else null
+        val src = images.generate(Planner.finalPrompt(s.copy(prompt = prompt), bible, style, aspect, anchored = ref != null), aspect.w, aspect.h, seed, f, freeOnly, ref)
         dropFiles(s)
-        update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false, approved = false) }
+        update(s.id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null, error = null, checked = false, approved = false, subjectL = -1, subjectR = -1) }
     }
 
     /** Görsel okuyabilen servis sahnelere bakar; yazı çıkan ya da başı kesilen sahneler sınırlı sayıda yeniden üretilir. Servis yoksa atlanır. */
@@ -460,7 +544,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         bad.forEach { (id, issue) -> update(id) { it.copy(checked = true, error = "Denetim: ${issue.label}; istersen yenile") } }
         val looked = scenes.count { it.id in ids && it.checked }
-        if (looked > 0) notice = "Görsel denetimi: $looked sahneye bakıldı" + (if (renewed > 0) ", $renewed yenileme yapıldı" else ", sorun yok".takeIf { bad.isEmpty() }.orEmpty()) +
+        if (looked > 0 && notice?.contains("benzerliği") != true) notice = "Görsel denetimi: $looked sahneye bakıldı" + (if (renewed > 0) ", $renewed yenileme yapıldı" else ", sorun yok".takeIf { bad.isEmpty() }.orEmpty()) +
             (if (bad.isNotEmpty()) ", ${bad.size} sahne kusurlu kaldı" else "") + (if (looked < ids.size) ", ${ids.size - looked} sahneye bakılamadı" else "")
     }
 
@@ -471,8 +555,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         for (chunk in ids.chunked(SceneAudit.BATCH)) {
             stage = "Görseller denetleniyor (${n + chunk.size}/${ids.size})…"; n += chunk.size
             val imgs = withContext(Dispatchers.IO) { chunk.mapNotNull { id -> scenes.firstOrNull { it.id == id }?.imagePath?.let { id to smallJpeg(it, 768) } } }
-            val res = try { extra(Providers.looking) { pr -> ai.look(pr, imgs, SceneAudit.PROMPT.trim()) { SceneAudit.parse(it, chunk) } }?.first } catch (e: Offline) { null } ?: break
-            res.forEach { (id, issue) -> if (issue == null) update(id) { it.copy(checked = true) } else bad[id] = issue }
+            val res = try { extra(Providers.looking) { pr -> ai.look(pr, imgs, SceneAudit.PROMPT.trim()) { SceneAudit.parse(it, chunk) to SceneAudit.subjects(it, chunk) } }?.first } catch (e: Offline) { null } ?: break
+            res.second.forEach { (id, at) -> update(id) { it.copy(subjectL = at.first, subjectR = at.second) } }
+            res.first.forEach { (id, issue) -> if (issue == null) update(id) { it.copy(checked = true) } else bad[id] = issue }
         }
         return bad
     }
@@ -532,7 +617,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             f.delete(); throw Tell("Bu görsel açılamadı, başka bir görsel seç.") // eski görsel yerinde kalır
         }
         scenes.firstOrNull { it.id == id }?.let { dropFiles(it) }
-        update(id) { it.copy(imagePath = f.path, framesDir = null, userPhoto = true, status = SceneStatus.DONE, source = "Senin görselin", error = null, approved = false) }
+        update(id) { it.copy(imagePath = f.path, framesDir = null, userPhoto = true, status = SceneStatus.DONE, source = "Senin görselin", error = null, approved = false, subjectL = -1, subjectR = -1) }
     } }
 
     // ---------- onay: yalnız onaylanan görseller telefonun görünen klasörüne yazılır ----------
@@ -586,25 +671,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (scenes.any { it.imagePath == null }) { error = "Görseli olmayan sahneler var, yenile ya da fotoğraf ekle"; return }
         if (scenes.any { !it.approved }) { error = "Önce sahnelerdeki görselleri onayla"; screen = Screen.SCENES; return }
         launchWork {
-            screen = Screen.EXPORT; outputUri = null; writeSocial()
+            screen = Screen.EXPORT; outputs = emptyList(); shown = 0; writeSocial()
+            val kinds = if (both && aspect == Aspect.LANDSCAPE) listOf(Aspect.LANDSCAPE, Aspect.PORTRAIT) else listOf(aspect)
             try {
                 val v = File(ctx.cacheDir, "v.mp4"); val a = File(ctx.cacheDir, "a.m4a"); val out = File(ctx.cacheDir, "klip.mp4")
-                stage = "Video çiziliyor…"
-                withContext(Dispatchers.Default) {
-                    VideoRenderer(aspect, scenes, lines, an, songTitle, karaoke)
-                        .render(v, { progress = it * 0.9f }, { !isActive })
+                stage = "Ses hazırlanıyor…"
+                withContext(Dispatchers.Default) { AudioTools.transcodeToAac(songFile.path, a, an.durationMs * 1000) }
+                for ((k, kind) in kinds.withIndex()) {
+                    stage = if (kinds.size == 1) "Video çiziliyor…" else "${k + 1}/2: ${if (k == 0) "YouTube" else "Reels ve TikTok"} videosu çiziliyor…"
+                    withContext(Dispatchers.Default) {
+                        VideoRenderer(kind, scenes, lines, an, songTitle, karaoke)
+                            .render(v, { progress = (k + it * 0.95f) / kinds.size }, { !isActive })
+                        AudioTools.mux(v, a, out)
+                    }
+                    outputs = outputs + (kind to withContext(Dispatchers.IO) { saveToGallery(out, kind) })
+                    v.delete(); progress = (k + 1f) / kinds.size
                 }
-                stage = "Ses ekleniyor…"
-                withContext(Dispatchers.Default) {
-                    AudioTools.transcodeToAac(songFile.path, a, an.durationMs * 1000)
-                    AudioTools.mux(v, a, out)
-                }
-                stage = "Galeriye kaydediliyor…"
-                outputUri = withContext(Dispatchers.IO) { saveToGallery(out) }
-                v.delete(); a.delete()
-                progress = 1f
+                a.delete()
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { throw Tell("Video oluşturulamadı. " + plain(e)) }
+            } catch (e: Exception) { throw Tell((if (outputs.isEmpty()) "Video oluşturulamadı. " else "İlk video hazır ama ikincisi oluşturulamadı. ") + plain(e)) }
         }
     }
 
@@ -618,8 +703,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun saveToGallery(f: File): Uri {
-        val name = "SozMuzikKlip_${songTitle.take(30).replace(Regex("[^\\p{L}\\p{N}]+"), "_")}_${aspect.label.replace(':', 'x')}_${System.currentTimeMillis() / 1000}.mp4"
+    private fun saveToGallery(f: File, kind: Aspect): Uri {
+        val name = "SozMuzikKlip_${songTitle.take(30).replace(Regex("[^\\p{L}\\p{N}]+"), "_")}_${kind.label.replace(':', 'x')}_${System.currentTimeMillis() / 1000}.mp4"
         val cv = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
