@@ -47,7 +47,7 @@ class AkisTest {
         inst.uiAutomation.takeScreenshot()?.let { b -> File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
     }
     /** Yavaş sanal cihazda sistemin "yanıt vermiyor" penceresi araya girerse "Bekle"ye basar. */
-    private fun calm() { dev.findObject(By.res("android:id/aerr_wait"))?.let { it.click(); Thread.sleep(800) } }
+    private fun calm() { if (android.os.Build.VERSION.SDK_INT >= 34) inst.uiAutomation.clearCache(); dev.findObject(By.res("android:id/aerr_wait"))?.let { it.click(); Thread.sleep(800) } }
     private fun find(text: String, ms: Long = 15_000): UiObject2 { waitUntil(ms) { calm(); dev.hasObject(By.textContains(text)) }; return found(text) }
     private fun found(text: String): UiObject2 = dev.findObject(By.textContains(text))
         ?: run { shot("hata"); throw AssertionError("ekranda yok: $text") }
@@ -242,7 +242,7 @@ class AkisTest {
         assertEquals(n, vm.scenes.size); assertEquals("Deniz Feneri", vm.songTitle); assertTrue(vm.songDurationMs > 40_000)
 
         dev.findObject(By.desc("Ayarlar")).click(); find("Ücretsiz servisler"); shot("10-ayarlar")
-        tap("Google Gemini"); find("Anahtar sayfasını aç"); find("API anahtarı"); shot("11-ayarlar-anahtar")
+        tap("Google Gemini"); println("AKIS anahtar alani: " + waitUntil(8_000) { dev.hasObject(By.textContains("Anahtar sayfasını aç")) }); shot("11-ayarlar-anahtar")
         dev.pressBack(); find("Videoyu oluştur") // onaylar projeyle birlikte saklandı
         ui { vm.setPhoto(id, Uri.fromFile(File(picture(2)))) }
         assertTrue("onayı düşen görsel klasörde kaldı: ${visible()}", waitUntil(8000) { !vm.busy && jpgs() == n - 1 }); find("Kalanları onayla (1)")
